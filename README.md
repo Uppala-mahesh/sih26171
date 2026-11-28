@@ -369,6 +369,9 @@ Full engineering documentation lives in [`docs/`](docs/README.md):
 | [Backlog & sprints](docs/03-agile/backlog.md) | 5 epics, 94 points delivered, DoD, impediments |
 | [Test strategy](docs/04-quality/test-strategy.md) | Gates, layers, coverage priorities, known gaps |
 | [Evidence](docs/06-evidence/verification.json) | Machine-produced numbers from the 11 Oct 2026 run; the counts above are newer |
+| [Project knowledge](PROJECT-KNOWLEDGE.md) | Deep handover for a new session: architecture, invariants, evidence, limitations, Q&A and onboarding prompt |
+
+Review-II material — briefing, technical dossier, deck and TBP report — is in [`docs/review2/`](docs/review2/).
 
 ## Verification status
 
