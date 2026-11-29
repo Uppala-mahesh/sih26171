@@ -58,7 +58,9 @@ results: list[tuple[str, bool, str]] = []
 
 
 def read(p: Path) -> str:
-    return p.read_text(encoding="utf-8") if p.exists() else ""
+    if not p.is_file():
+        raise FileNotFoundError("required gate input is missing: %s" % p)
+    return p.read_text(encoding="utf-8")
 
 
 def gate(name: str, ok: bool, detail: str) -> None:

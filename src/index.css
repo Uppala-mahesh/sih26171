@@ -77,13 +77,18 @@ body,
   --ns-shadow-glow: 2px 3px 0 rgba(32, 36, 44, 0.22);
 }
 
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+}
+
 body {
-  min-width: 390px;
-  min-height: 600px;
+  min-width: 320px;
+  min-height: 0;
   margin: 0;
-  display: flex;
-  justify-content: flex-end;
-  background: transparent;
+  background: var(--paper);
 }
 
 ::selection {

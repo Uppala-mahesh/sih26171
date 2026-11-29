@@ -161,7 +161,6 @@ def _append_audit(task_id: str, env: Dict[str, Any]) -> None:
         digest = hashlib.sha256((prev + canonical).encode("utf-8")).hexdigest()
         stripped["audit_prev_hash"] = prev
         stripped["audit_hash"] = digest
-        _last_hash[task_id] = digest
         # The write must happen under the same lock as the hash computation:
         # appends run concurrently (one thread per event), so an unlocked write
         # can reorder lines on disk and/or tear a long line mid-write, breaking
@@ -169,8 +168,10 @@ def _append_audit(task_id: str, env: Dict[str, Any]) -> None:
         try:
             with path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(stripped, ensure_ascii=False) + "\n")
-        except OSError:
-            pass
+            _last_hash[task_id] = digest
+        except OSError as exc:
+            import sys
+            print(f"[events] audit write failed for {task_id}: {exc}", file=sys.stderr)
 
 
 def audit_path(task_id: str) -> Path:

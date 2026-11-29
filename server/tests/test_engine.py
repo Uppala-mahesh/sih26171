@@ -774,23 +774,22 @@ def test_typing_into_a_composer_named_send_a_message_stays_allowed():
     assert evaluate(act("type", "e1", text="hi"), o).decision == "allow"
 
 
-# --- tabs must be identifiable, not guessed at -----------------------------
-#
-# The reasoner picked a leftover chat.z.ai tab because a truncated url looked
-# like a chat app. It could not see the titles, so it could not tell that the
-# tab it wanted was the one called "WhatsApp".
+# --- tabs must be identifiable without exposing their full URLs -------------
 
-def test_the_digest_names_every_tab_so_one_can_be_told_from_another():
+def test_the_digest_identifies_tabs_by_origin_without_sending_titles_or_paths():
     from server.reasoner import _observation_digest
 
     o = obs(tabs=[
-        TabInfo(tab_id=1, url="https://chat.z.ai/c/5388", title="Z.ai", active=True),
-        TabInfo(tab_id=2, url="https://web.whatsapp.com/", title="WhatsApp"),
+        TabInfo(tab_id=1, url="https://chat.z.ai/c/private-id", title="Private chat", active=True),
+        TabInfo(tab_id=2, url="https://web.whatsapp.com/inbox", title="WhatsApp"),
     ])
     digest = _observation_digest(o, tier=0)
-    titles = [t["title"] for t in digest["tabs"]]
-    assert "WhatsApp" in titles
-    assert "Z.ai" in titles
+    origins = [t["site_origin"] for t in digest["tabs"]]
+    assert "https://chat.z.ai" in origins
+    assert "https://web.whatsapp.com" in origins
+    assert all("title" not in tab and "url" not in tab for tab in digest["tabs"])
+    assert "private-id" not in str(digest)
+    assert "Private chat" not in str(digest)
 
 
 # --- not every message is a task -------------------------------------------
@@ -1311,8 +1310,8 @@ def test_the_click_fallback_waits_for_a_reaction_before_firing_again():
     body = src.split("async function doClick(el) {")[1].split("\nfunction nativeSetValue")[0]
     assert "MutationObserver" in body, \
         "a node COUNT cannot see a menu opening; watch for mutations"
-    assert "if (!reacted)" in body, \
-        "the native fallback must only fire when nothing at all happened"
+    assert "if (!reacted && !linkClick)" in body, \
+        "never fire a second click for a link activation"
     assert "document.querySelectorAll('*').length === before" not in body, \
         "the count heuristic is what made a toggle undo itself"
 
@@ -1338,3 +1337,15 @@ def test_a_reaction_alone_is_enough_to_call_a_click_successful():
     o = obs(elements=[el("e1", role="button", name="New meeting")])
     v = verify(act("click", "e1"), o, o, {"clicked": True, "page_reacted": True})
     assert v.verdict == "success"
+
+
+def test_a_link_is_not_clicked_again_when_its_destination_is_in_another_tab():
+    """An unchanged source page is not proof that link activation failed."""
+    o = obs(elements=[el("e1", role="link", name="Product details")])
+    v = verify(act("click", "e1"), o, o, {
+        "clicked": True,
+        "page_reacted": False,
+        "link_activated": True,
+    })
+    assert v.verdict == "success"
+    assert any("link was activated once" in signal for signal in v.signals)

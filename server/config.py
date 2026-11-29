@@ -129,6 +129,10 @@ SLOW_PAGE_PATIENCE_S = float(os.getenv("SLOW_PAGE_PATIENCE_S", "25"))
 # window.ai works in your build and that you want it outranking Gemini.
 LOCAL_REASON_ENABLED = os.getenv("LOCAL_REASON_ENABLED", "false").lower() == "true"
 
+# The bridge diagnostic endpoint can execute browser operations directly. Keep
+# it opt-in, and expose the switch explicitly for development setups.
+DEBUG_ENDPOINTS = os.getenv("DEBUG_ENDPOINTS", "false").strip().lower() == "true"
+
 # Send the redacted screenshot to the reasoner alongside the DOM digest so it
 # can ground actions in what the page actually looks like -- canvas UIs,
 # shadow DOM and other places the DOM walker alone under-reports. Only fires

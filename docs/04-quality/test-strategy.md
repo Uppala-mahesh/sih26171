@@ -12,9 +12,9 @@ show a zero.
 
 | Layer | Tool | Count | Scope |
 |---|---|---|---|
-| Gates | `scripts/check_gates.py` | 14 | Anti-pretence invariants over shipped source |
-| JavaScript | vitest | 146 | Content script, redaction, masking, manifest, storage |
-| Python | pytest | 244 | Schemas, policy, verifier, knowledge, loop, config, compliance |
+| Gates | `scripts/check_gates.py` | 14 defined; not run in this pass | Anti-pretence invariants over shipped source |
+| JavaScript | vitest | 164 passed | Content script, local NER spans/assets, scrolling masks, manifest, storage |
+| Python | pytest | 249 passed | Schemas, sanitizer, policy, verifier, knowledge, loop, config, compliance |
 | Smoke | `server/eval/run_smoke.py` | — | End-to-end against the real browser |
 | Live | manual | — | Real logged-in sites |
 

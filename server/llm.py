@@ -414,10 +414,17 @@ def _build_chain() -> List[Provider]:
 
 
 CHAIN: List[Provider] = _build_chain()
+LAST_SUCCESSFUL_PROVIDER: Optional[str] = None
+LAST_SUCCESSFUL_MODEL: Optional[str] = None
 
 
 def chain_names() -> List[str]:
     return [p.name for p in CHAIN]
+
+
+def last_successful_model() -> Tuple[Optional[str], Optional[str]]:
+    """Return the provider and model that most recently produced a response."""
+    return LAST_SUCCESSFUL_PROVIDER, LAST_SUCCESSFUL_MODEL
 
 
 # ---------------------------------------------------------------------------
@@ -479,10 +486,23 @@ def parse_json(text: str) -> Dict[str, Any]:
     start = text.find("{")
     if start != -1:
         depth = 0
+        in_string = False
+        escaped = False
         for i in range(start, len(text)):
-            if text[i] == "{":
+            ch = text[i]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_string = False
+                continue
+            if ch == '"':
+                in_string = True
+            elif ch == "{":
                 depth += 1
-            elif text[i] == "}":
+            elif ch == "}":
                 depth -= 1
                 if depth == 0:
                     try:
@@ -509,6 +529,7 @@ async def call(role: str, system: str, user: str,
         raise ModelError(
             "no model provider configured -- set OPENROUTER_API_KEYS or GROQ_API_KEY in .env"
         )
+    global LAST_SUCCESSFUL_PROVIDER, LAST_SUCCESSFUL_MODEL
     errors: List[str] = []
     for provider in CHAIN:
         started = time.perf_counter()
@@ -519,6 +540,7 @@ async def call(role: str, system: str, user: str,
             errors.append("%s: %s" % (provider.name, exc))
             continue
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
+        LAST_SUCCESSFUL_PROVIDER, LAST_SUCCESSFUL_MODEL = provider.name, model
         await bus.emit(
             "MODEL_CALL_COMPLETED",
             {
@@ -581,6 +603,7 @@ async def call_vision(role: str, system: str, user: str, image_b64: str,
     """
     if not CHAIN:
         raise ModelError("no model provider configured")
+    global LAST_SUCCESSFUL_PROVIDER, LAST_SUCCESSFUL_MODEL
     errors: List[str] = []
     for provider in CHAIN:
         started = time.perf_counter()
@@ -590,6 +613,7 @@ async def call_vision(role: str, system: str, user: str, image_b64: str,
         except Exception as exc:  # noqa: BLE001 - every rung's failure is reportable
             errors.append("%s: %s" % (provider.name, exc))
             continue
+        LAST_SUCCESSFUL_PROVIDER, LAST_SUCCESSFUL_MODEL = provider.name, model
         await bus.emit("MODEL_CALL_COMPLETED", {
             "role": role, "provider": provider.name, "model": model,
             "latency_ms": round((time.perf_counter() - started) * 1000, 1),

@@ -324,6 +324,41 @@ describe('clicking hits what the pointer is actually over', () => {
   })
 })
 
+describe('single-tab link activation', () => {
+  it('temporarily routes target links into the current tab and restores their target', () => {
+    const start = SOURCE.indexOf('function prepareLinkClick(element) {')
+    const end = SOURCE.indexOf('\nasync function doClick', start)
+    expect(start).toBeGreaterThanOrEqual(0)
+    expect(end).toBeGreaterThan(start)
+    const prepare = new Function(
+      `${SOURCE.slice(start, end)}; return prepareLinkClick;`,
+    )() as (element: { closest: (selector: string) => unknown }) => {
+      link: unknown
+      forcedSameTab: boolean
+      restore: () => void
+    }
+
+    let target = '_blank'
+    const link = {
+      isConnected: true,
+      getAttribute: () => target,
+      setAttribute: (_name: string, value: string) => { target = value },
+      removeAttribute: () => { target = '' },
+    }
+    const prepared = prepare({ closest: () => link })
+
+    expect(target).toBe('_self')
+    expect(prepared.forcedSameTab).toBe(true)
+    prepared.restore()
+    expect(target).toBe('_blank')
+  })
+
+  it('does not fire a second native click after activating a link', () => {
+    expect(SOURCE).toContain('if (!reacted && !linkClick)')
+    expect(SOURCE).toContain('link_activated: Boolean(linkClick)')
+  })
+})
+
 describe('the walker ranks before it caps', () => {
   it('scores on-screen and editable elements above bulk list rows', () => {
     expect(SOURCE).toContain('if (onScreen) score += 1000')
@@ -374,6 +409,11 @@ describe('the NAME detector hides people, not the interface', () => {
     'New chat',
     'Voice message',
     'Archived',
+    'Code Approaches',
+    'Coding Goals',
+    'Profile Information',
+    'Student Settings',
+    'LinkedIn Username',
   ]
 
   function uiVocabulary(): Set<string> {
@@ -408,6 +448,7 @@ describe('the NAME detector hides people, not the interface', () => {
   it('ships the UI-vocabulary guard that keeps control labels readable', () => {
     expect(SOURCE).toContain('const UI_VOCABULARY')
     expect(SOURCE).toContain("if (p.type === 'NAME' && looksLikeUiChrome(match)) return match")
+    expect(SOURCE).toContain("'approaches courses assessments assessment quiz quizzes attendance support practice student '")
   })
 })
 

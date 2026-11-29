@@ -21,7 +21,7 @@ and only sanitised context may ever be transmitted.
 
 | Term | Meaning |
 |---|---|
-| **Sanitised context** | The observation after in-page redaction: placeholders, box masks, and no raw sensitive value. |
+| **Sanitised context** | The observation after local page redaction: placeholders, box masks, and no raw sensitive value in any outbound request. |
 | **Perception** | Everything the agent learns about a page: DOM walk, OCR of a redacted capture, CLIP grounding. |
 | **Verdict** | What a perception step *proved*, one of `SANITIZED`, `ALLOW_DECLARED`, `DEGRADED`, `WITHHOLD`. |
 | **Outbound** | Any byte leaving the machine: HTTP, WebSocket, or an API call to a model provider. |
@@ -51,18 +51,20 @@ and only sanitised context may ever be transmitted.
 | **FR-PER-06** | On-device CLIP grounding shall be local-only and shall score `eid`s, never emit a click. | G9 |
 | **FR-PER-07** | QR codes shall be located by bounding box; decoded payloads shall never be read or forwarded. | G11 |
 | **FR-PER-08** | Every observation shall carry a derived `perception_verdict` and a human-readable explanation. | **G13** |
+| **FR-PER-09** | A packaged local NER model shall add person-name candidates before external egress; names and source text shall not be persisted as telemetry. | `localNer.test.ts` |
 
 ### 4.2 Privacy enforcement
 
 | ID | Requirement | Verified by |
 |---|---|---|
-| **FR-PRV-01** | PII shall be redacted **in the page**, before serialisation — never after transmission. | G7 |
+| **FR-PRV-01** | PII shall be redacted locally before any request leaves the machine; bounded raw text may go only to the packaged local NER extension context. | G7, `localNer.test.ts` |
 | **FR-PRV-02** | Field values (`.value`, not text nodes) shall contribute mask boxes. *(Fixed in v3 — see §6.1.)* | `fieldValueMasking.test.ts` |
 | **FR-PRV-03** | Password/OTP/CVV/card values shall never leave the page at all; only `[PROTECTED INPUT] len=N`. | `test_engine.py` |
 | **FR-PRV-04** | A re-OCR pass that detects a surviving PII shape shall withhold the screenshot entirely. | G10 |
 | **FR-PRV-05** | The content script shall have no direct path to the server. | G7 |
 | **FR-PRV-06** | A DPDP Act 2023 technical-controls report shall be derivable from the hash-chained audit. | `test_compliance.py` |
 | **FR-PRV-07** | Placeholder credentials in `.env` shall read as *unset*, not as configured providers. | `config._clean_key` |
+| **FR-PRV-08** | Raw page text may cross extension contexts only for local NER; network requests, audit records, and telemetry may include only redacted text or name-count/status metadata. | `localNer.test.ts`, `test_model_context_privacy.py` |
 
 ### 4.3 Reasoning
 
@@ -145,8 +147,8 @@ operator UI to the live agent runtime.
 
 | Area | Requirements | Automated checks | Gates |
 |---|---|---|---|
-| Perception | FR-PER-01…08 | 145 JS + 220 Python tests | G1–G13 |
-| Privacy | FR-PRV-01…07 | redaction, compliance, masking suites | G6–G11 |
+| Perception | FR-PER-01…09 | JavaScript and Python test suites | G1–G14 |
+| Privacy | FR-PRV-01…08 | redaction, compliance, masking, local NER suites | G6–G11 |
 | Reasoning | FR-RSN-01…05 | engine suite | G12 |
 | Policy | FR-POL-01…06 | policy, security, attendance suites | G1, G2 |
 | Verification | FR-VER-01…03 | engine suite | G5 |

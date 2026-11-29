@@ -23,7 +23,7 @@ import './jsqr/jsQR.js'
 // unless something says so out loud. The content script has carried a build id
 // for exactly this reason; the worker had none, so every fix to tab resolution
 // (which lives HERE) was unverifiable from the outside.
-const AGENT_SW_BUILD = 'sw-b7-fast-handshake'
+const AGENT_SW_BUILD = 'sw-b9-local-ner-bridge'
 
 const DEFAULT_SERVER = 'ws://127.0.0.1:8787/ws/agent'
 const KEEPALIVE_MS = 20000
@@ -97,7 +97,7 @@ async function probeLocalModel() {
         expectedInputs: [{ type: 'image' }, { type: 'text', languages: ['en'] }],
         expectedOutputs: [{ type: 'text', languages: ['en'] }],
       })
-      availability = (typeof avail === 'object' && avail.available) ? avail.available : avail
+      availability = (avail && typeof avail === 'object' && avail.available) ? avail.available : avail
     }
   } catch (e) {
     console.error('[agent] Error probing local model:', e)
@@ -254,6 +254,10 @@ function isInjectable(url) {
   if (url.indexOf('chrome-extension://') === 0) return false
   if (url.indexOf('localhost:8787/cockpit') !== -1 || url.indexOf('127.0.0.1:8787/cockpit') !== -1) return false
   return /^https?:\/\//.test(url)
+}
+
+function isCockpitSurface(url) {
+  return /^https?:\/\/(?:localhost|127\.0\.0\.1):8787\/cockpit(?:[/?#]|$)/i.test(url || '')
 }
 
 async function resolveTabId(requested) {
@@ -429,25 +433,52 @@ async function listTabs() {
 let offscreenReady = null
 async function ensureOffscreenDocument() {
   if (!chrome.offscreen) throw new Error('chrome.offscreen is unavailable in this Chrome build')
-  if (offscreenReady) return offscreenReady
-  offscreenReady = (async () => {
-    try {
-      if (chrome.offscreen.hasDocument && (await chrome.offscreen.hasDocument())) return
-    } catch (e) { /* hasDocument not available on every Chrome 116+ build; fall through */ }
-    try {
-      await chrome.offscreen.createDocument({
-        url: 'offscreen.html',
-        reasons: ['WORKERS'],
-        justification: 'run on-device OCR and CLIP vision grounding (Tesseract.js/ONNX Runtime Web, '
-          + 'all WASM) so screenshot content never leaves the browser',
-      })
-    } catch (e) {
-      // Chrome allows exactly one offscreen document; a second create() call
-      // racing this one is not a real failure.
-      if (!/only .*offscreen document|single offscreen/i.test(String((e && e.message) || ''))) throw e
-    }
-  })()
+  const hasDocument = async () => {
+    if (!chrome.offscreen.hasDocument) return false
+    try { return await chrome.offscreen.hasDocument() }
+    catch (_) { return false }
+  }
+  if (await hasDocument()) {
+    offscreenReady = null
+    return
+  }
+  if (!offscreenReady) {
+    offscreenReady = (async () => {
+      try {
+        // Check again inside the shared creation promise to close the race
+        // between concurrent callers and an offscreen document that appeared.
+        if (await hasDocument()) return
+        try {
+          await chrome.offscreen.createDocument({
+            url: 'offscreen.html',
+            reasons: ['WORKERS'],
+            justification: 'run on-device PII NER, OCR and CLIP vision grounding (ONNX Runtime Web, '
+              + 'all WASM) so raw page values and unmasked pixels stay local',
+          })
+        } catch (e) {
+          // Another caller may have created the single allowed offscreen page.
+          if (await hasDocument()) return
+          if (!/only .*offscreen document|single offscreen/i.test(String((e && e.message) || ''))) throw e
+        }
+      } finally {
+        offscreenReady = null
+      }
+    })()
+  }
   return offscreenReady
+}
+
+async function runLocalNer(text) {
+  try {
+    await ensureOffscreenDocument()
+    const result = await chrome.runtime.sendMessage({
+      type: 'AGENT_NER_SCAN',
+      text: String(text || '').slice(0, 12000),
+    })
+    return result || { ok: false, entities: [], error: 'no response from on-device NER' }
+  } catch (e) {
+    return { ok: false, entities: [], error: 'on-device NER unavailable: ' + (e && e.message || e) }
+  }
 }
 
 async function runOcr(screenshotB64) {
@@ -621,9 +652,10 @@ async function captureRedacted(tabId, sensitiveBoxes, viewport) {
       capture_matches_tab: false,
     }
   }
+  let bmp
   try {
     const blob = dataUrlToBlob(dataUrl)
-    const bmp = await createImageBitmap(blob)
+    bmp = await createImageBitmap(blob)
     const canvas = new OffscreenCanvas(bmp.width, bmp.height)
     const ctx = canvas.getContext('2d')
     ctx.drawImage(bmp, 0, 0)
@@ -675,6 +707,8 @@ async function captureRedacted(tabId, sensitiveBoxes, viewport) {
     }
   } catch (e) {
     return { ok: false, error: 'redaction failed: ' + e.message }
+  } finally {
+    try { bmp?.close?.() } catch (_) { /* already released */ }
   }
 }
 
@@ -848,13 +882,14 @@ async function handleBridgeRequest(payload) {
           // honest "I cannot read the page in front of you" note.
           const ownPrefix = chrome.runtime.getURL('')
           const activeIsOwnSurface = (active.url || '').startsWith(ownPrefix)
+            || isCockpitSurface(active.url)
           if (activeIsOwnSurface) {
             userTabNote = null
           } else if (isInjectable(active.url)) {
-            userTabNote = 'the user is looking at a different tab (' + (active.url || '').slice(0, 80) + ')'
+            userTabNote = 'the user is looking at a different web tab'
           } else {
-            userTabNote = 'the tab the user is looking at is ' + String(active.url || '').split('/')[0]
-              + '//... which extensions cannot read at all, so this observation is of a '
+            userTabNote = 'the tab the user is looking at is a browser-internal page '
+              + 'which extensions cannot read at all, so this observation is of a '
               + 'DIFFERENT page. If the task refers to "this page", say you cannot read it.'
           }
         }
@@ -894,7 +929,10 @@ async function handleBridgeRequest(payload) {
           // there is no way to selectively re-black-out a JPEG that already
           // left the tab, and forwarding it "mostly redacted" is how a
           // leak becomes routine instead of an incident.
-          if (verify.leaked) {
+          if (!ocr.ok) {
+            obs.screenshot = null
+            obs.screenshot_error = 'redaction verify unavailable: on-device OCR failed; screenshot withheld'
+          } else if (verify.leaked) {
             obs.screenshot = null
             obs.screenshot_error = 'redaction verify failed: on-device re-OCR read '
               + verify.kinds.join(', ') + ' off the "redacted" image; screenshot withheld'
@@ -904,14 +942,20 @@ async function handleBridgeRequest(payload) {
           // on-screen/editable/role score (see agent-content.js), so taking
           // the front of the list is taking the DOM's own best candidates --
           // CLIP re-scores THOSE visually, it does not re-rank the whole page.
-          const clip = await runClipScore(
-            shot.screenshot, obs.interactive_elements, args.visual_query || '', obs.viewport,
-          )
-          obs.visual_scores = clip.ok
-            ? Object.fromEntries(clip.scores.map((s) => [s.eid, s.score]))
-            : {}
-          obs.visual_error = clip.ok ? null : clip.error
-          obs.visual_ms = clip.ok ? clip.ms : null
+          if (obs.screenshot) {
+            const clip = await runClipScore(
+              obs.screenshot, obs.interactive_elements, args.visual_query || '', obs.viewport,
+            )
+            obs.visual_scores = clip.ok
+              ? Object.fromEntries(clip.scores.map((s) => [s.eid, s.score]))
+              : {}
+            obs.visual_error = clip.ok ? null : clip.error
+            obs.visual_ms = clip.ok ? clip.ms : null
+          } else {
+            obs.visual_scores = {}
+            obs.visual_error = obs.screenshot_error || 'screenshot withheld'
+            obs.visual_ms = null
+          }
         } else {
           obs.ocr_regions = []
           obs.ocr_error = null
@@ -976,72 +1020,37 @@ async function handleBridgeRequest(payload) {
           }
         }
         
-        // Define ActionProposal JSON schema
-        const schema = {
-          "type": "object",
-          "properties": {
-            "action": {"type": "string"},
-            "target": {
-              "type": "object",
-              "properties": {
-                "element_id": {"type": ["string", "null"]},
-                "tab_id": {"type": ["integer", "null"]}
-              }
-            },
-            "params": {
-              "type": "object",
-              "properties": {
-                "url": {"type": ["string", "null"]},
-                "text": {"type": ["string", "null"]},
-                "summary": {"type": ["string", "null"]},
-                "error": {"type": ["string", "null"]},
-                "expected": {
-                  "type": ["object", "null"],
-                  "properties": {
-                    "element_gone": {"type": ["string", "null"]},
-                    "element_appears": {"type": ["string", "null"]}
-                  }
-                },
-                "purpose": {"type": ["string", "null"]}
-              }
-            },
-            "reason": {"type": "string"},
-            "confidence": {"type": "number"}
-          },
-          "required": ["action"]
-        };
-        
         const lm = globalThis.LanguageModel || (globalThis.ai && globalThis.ai.languageModel);
         const session = await lm.create({
           expectedInputs: [{ type: 'image' }, { type: 'text', languages: ['en'] }],
           expectedOutputs: [{ type: 'text', languages: ['en'] }]
         });
-        
-        const started = performance.now();
-        const inputs = [];
-        if (imagePart) inputs.push(imagePart);
-        inputs.push(textPart);
-        
-        // Wait, the prompt API takes a string or an array of parts? Wait, the 2026 Prompt API takes an array of parts for multimodal.
-        let resultJson;
         try {
-          const resultStr = await session.prompt(inputs); // Wait, responseConstraint might be in create() or prompt()? 
-          resultJson = JSON.parse(resultStr);
-        } catch (e) {
-          // If array prompt fails, try sending string if no image.
-          const resultStr = await session.prompt(textPart);
-          resultJson = JSON.parse(resultStr);
+          const started = performance.now();
+          const inputs = [];
+          if (imagePart) inputs.push(imagePart);
+          inputs.push(textPart);
+
+          let resultJson;
+          try {
+            resultJson = JSON.parse(await session.prompt(inputs));
+          } catch (e) {
+            // If array prompt fails, try sending string if no image.
+            resultJson = JSON.parse(await session.prompt(textPart));
+          }
+
+          return {
+            ok: true,
+            result: {
+              proposal: resultJson,
+              source: 'local-nano',
+              ms: Math.round(performance.now() - started),
+            },
+          };
+        } finally {
+          try { await session.destroy?.() }
+          catch (e) { console.warn('[agent] local model session cleanup failed:', e) }
         }
-        
-        const elapsed = Math.round(performance.now() - started);
-        return { 
-          ok: true, 
-          result: { 
-            proposal: resultJson,
-            source: 'local-nano',
-            ms: elapsed
-          } 
-        };
       } catch (e) {
         return { ok: false, error: 'Local reasoner failed: ' + e.message };
       }
@@ -1142,6 +1151,25 @@ async function handleBridgeRequest(payload) {
     }
 
     case 'open_tab': {
+      if (args.reuse_current) {
+        const tabId = await resolveTabId(null)
+        const before = (await chrome.tabs.get(tabId)).url
+        await chrome.tabs.update(tabId, { url: args.url || 'about:blank' })
+        const status = await waitForTabComplete(tabId, NAV_TIMEOUT_MS)
+        const fresh = await chrome.tabs.get(tabId)
+        await rememberCurrentTab(tabId)
+        return {
+          ok: true,
+          result: {
+            tab_id: tabId,
+            from: before,
+            url: fresh.url,
+            load: status,
+            reused: true,
+            agent_owned: agentOwnedTabs.has(tabId),
+          },
+        }
+      }
       const tab = await chrome.tabs.create({ url: args.url || 'about:blank', active: true })
       agentOwnedTabs.add(tab.id)
       await rememberCurrentTab(tab.id)
@@ -1300,6 +1328,15 @@ async function handleBridgeRequest(payload) {
 // ---------------------------------------------------------------------------
 chrome.runtime.onInstalled.addListener(() => { connect() })
 chrome.runtime.onStartup.addListener(() => { connect() })
+chrome.action.onClicked.addListener((tab) => {
+  if (typeof tab.windowId !== 'number') {
+    console.error('[Drishti] Cannot open side panel without a browser window id.')
+    return
+  }
+  chrome.sidePanel.open({ windowId: tab.windowId }).catch((error) => {
+    console.error('[Drishti] Failed to open the side panel:', error)
+  })
+})
 chrome.tabs.onRemoved.addListener((tabId) => {
   agentOwnedTabs.delete(tabId)
   debuggerAttached.delete(tabId)
@@ -1309,6 +1346,10 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // Popup / options can ask for status or point us at a different server.
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || !message.type) return false
+  if (message.type === 'AGENT_NER_SCAN') {
+    runLocalNer(message.text).then(sendResponse)
+    return true
+  }
   if (message.type === 'AGENT_STATUS') {
     Promise.all([getSessionId(), getAuthToken()]).then(([sid, authToken]) => {
       // Also say WHICH page the agent would work on right now. The popup shows
@@ -1325,7 +1366,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         current_tab: currentTabId, sw_build: AGENT_SW_BUILD,
         target_url: '', target_title: '',
       }))
-    })
+    }).catch((e) => sendResponse({
+      ok: false, error: String(e && e.message || e),
+    }))
     return true
   }
   if (message.type === 'AGENT_SET_SERVER') {
@@ -1333,13 +1376,19 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (ws) try { ws.close() } catch (e) { /* ignore */ }
       connect()
       sendResponse({ ok: true })
-    })
+    }).catch((e) => sendResponse({
+      ok: false, error: String(e && e.message || e),
+    }))
     return true
   }
   if (message.type === 'AGENT_RECONNECT') {
-    if (ws) try { ws.close() } catch (e) { /* ignore */ }
-    connect()
-    sendResponse({ ok: true })
+    try {
+      if (ws) ws.close()
+      connect()
+      sendResponse({ ok: true })
+    } catch (e) {
+      sendResponse({ ok: false, error: String(e && e.message || e) })
+    }
     return true
   }
   return false

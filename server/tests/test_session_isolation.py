@@ -7,8 +7,8 @@ from server.browser_bridge import bridge
 from server.events import bus
 from server.loop import Task, registry
 from server.runtime import InvalidSessionToken, RuntimeManager
+import server.main as main
 from server.main import app
-from server.runtime import runtimes
 
 
 TOKEN_A = "A" * 43
@@ -38,19 +38,13 @@ def test_private_http_endpoints_require_a_bearer_token():
     assert response.status_code == 401
 
 
-def test_private_http_endpoints_reject_empty_token_even_when_an_agent_is_live():
+def test_private_http_endpoints_reject_empty_token_even_when_an_agent_is_live(monkeypatch):
     manager = RuntimeManager()
     manager.get(TOKEN_A)
     manager.mark_agent_connected(manager.token_key(TOKEN_A))
-    original = runtimes._agent_keys.copy()
-    runtimes._agent_keys.clear()
-    try:
-        runtimes._agent_keys[manager.token_key(TOKEN_A)] = 1.0
-        response = TestClient(app).get("/tasks")
-        assert response.status_code == 401
-    finally:
-        runtimes._agent_keys.clear()
-        runtimes._agent_keys.update(original)
+    monkeypatch.setattr(main, "runtimes", manager)
+    response = TestClient(app).get("/tasks")
+    assert response.status_code == 401
 
 
 def test_cockpit_issues_cookie_for_private_http_requests():
@@ -63,10 +57,12 @@ def test_cockpit_issues_cookie_for_private_http_requests():
     assert private.get("/tasks").status_code == 200
 
 
-def test_http_task_lists_are_scoped_to_the_authenticated_installation():
+def test_http_task_lists_are_scoped_to_the_authenticated_installation(monkeypatch):
+    manager = RuntimeManager()
+    monkeypatch.setattr(main, "runtimes", manager)
     client = TestClient(app)
-    runtime_a = runtimes.get(TOKEN_A)
-    runtime_b = runtimes.get(TOKEN_B)
+    runtime_a = manager.get(TOKEN_A)
+    runtime_b = manager.get(TOKEN_B)
     with runtime_a.activate():
         runtime_a.registry.create("private task belonging to A")
 

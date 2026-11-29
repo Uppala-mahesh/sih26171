@@ -33,7 +33,7 @@ from .quoter import compose_message
 from .capability_gate import check as check_capability
 from .vault import mask, vault
 from .schemas import (
-    BROWSER_VERBS, CONTROL_VERBS, ActionProposal, Observation, Plan,
+    BROWSER_VERBS, ActionProposal, Observation, Plan,
     PlanStep, TERMINAL_VERBS, now_iso,
 )
 
@@ -97,6 +97,30 @@ NOTHING_TO_DO = re.compile(
 )
 
 
+# A button being available is not evidence that a shopping action succeeded.
+# Require a post-action cart state before the loop lets a cart task finish.
+CART_TASK_INTENT = re.compile(
+    r"\b(?:add|put|place)\b.{0,80}\b(?:cart|basket|bag)\b",
+    re.I,
+)
+CART_CONFIRMATION = re.compile(
+    r"\b(?:(?:item\s+)?added\s+(?:successfully\s+)?to\s+"
+    r"(?:(?:your|the)\s+)?(?:cart|basket|bag)"
+    r"|(?:go|view|proceed)\s+to\s+(?:(?:your|the)\s+)?(?:cart|basket|bag)"
+    r"|(?:(?:your|the)\s+)?(?:cart|basket|bag)\s+(?:updated|contains?)"
+    r"|remove\s+from\s+(?:(?:your|the)\s+)?(?:cart|basket|bag)"
+    r"|\d+\s+items?\s+(?:in|added to)\s+(?:(?:your|the)\s+)?(?:cart|basket|bag))\b",
+    re.I,
+)
+
+
+def _cart_confirmation_visible(obs: Observation) -> bool:
+    parts = [obs.title or "", obs.page_text or ""]
+    for element in obs.interactive_elements:
+        parts.extend((element.name or "", element.text or ""))
+    return CART_CONFIRMATION.search(" ".join(parts)) is not None
+
+
 # Ways the browser says "you may not read this page". None of them is a fault
 # that retrying fixes; all of them leave a screenshot as the only way in.
 _UNREADABLE_PAGE = re.compile(
@@ -112,6 +136,38 @@ def _site_of(url: str) -> str:
         return (urlparse(url).hostname or "").lower()
     except ValueError:
         return ""
+
+
+def _is_reusable_tab_url(value: str) -> bool:
+    """Accept ordinary web pages, excluding only Drishti's local cockpit."""
+    try:
+        parsed = urlparse(str(value or "").strip())
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        return not (
+            parsed.hostname.lower() in ("localhost", "127.0.0.1", config.HOST.lower())
+            and parsed.port == config.PORT
+            and parsed.path.startswith("/cockpit")
+        )
+    except ValueError:
+        return False
+
+
+def _user_explicitly_requested_new_tab(command: str) -> bool:
+    """Keep one working tab unless the operator clearly requests another."""
+    text = re.sub(
+        r"\b(?:don't|do not|never)\s+(?:open|create|use)\s+"
+        r"(?:a\s+)?(?:new|another|separate)\s+tab\b",
+        "",
+        command,
+        flags=re.I,
+    )
+    return bool(re.search(
+        r"\b(?:open|create|use)\s+(?:a\s+)?(?:new|another|separate)\s+tab\b"
+        r"|\b(?:in|on)\s+(?:a\s+)?(?:new|another|separate)\s+tab\b",
+        text,
+        flags=re.I,
+    ))
 
 
 def is_oscillation(executed: List[Dict[str, str]], signature: str) -> bool:
@@ -150,6 +206,7 @@ class Task:
                  answer_only: bool = False) -> None:
         self.task_id = "task_" + uuid.uuid4().hex[:10]
         self.command = command
+        self.explicit_new_tab = _user_explicitly_requested_new_tab(command)
         # "fast" / "balanced" / "deep" changes loop length and how often the
         # visual path runs. It never weakens redaction: every profile goes
         # through the same on-device privacy boundary.
@@ -308,6 +365,10 @@ class Task:
             "tabs": [t.model_dump() for t in obs.tabs],
             "screenshot": obs.screenshot,
             "screenshot_error": obs.screenshot_error,
+            # Keep the real local OCR error beside the safe withholding message:
+            # otherwise the screenshot panel says only "unavailable" and hides
+            # whether the bundled worker failed to start or actually detected a leak.
+            "ocr_error": obs.ocr_error,
             "observed_at": obs.observed_at,
             "user_tab_note": obs.user_tab_note,
             "qr_detected": obs.qr_detected,
@@ -403,7 +464,10 @@ class Task:
             if verb == "navigate":
                 args = {"url": action.params.url}
             elif verb == "open_tab":
-                args = {"url": action.params.url}
+                args = {
+                    "url": action.params.url,
+                    "reuse_current": not self.explicit_new_tab,
+                }
             elif verb in ("switch_tab", "close_tab"):
                 args = {"tab_id": action.target.tab_id}
             elif verb == "screenshot":
@@ -420,6 +484,30 @@ class Task:
 
         payload = action.model_dump()
         return await bridge.request("act", {"action": payload}, task_id=self.task_id)
+
+    def _record_verified_action(self, action: ActionProposal, verdict: Any,
+                                signature: str) -> None:
+        """Apply the state updates shared by both verification-success paths."""
+        if action.action in ("click", "keypress", "submit"):
+            self._last_typed = ""
+        self.consecutive_verify_failures = 0
+        self._recent_signatures = [s for s in self._recent_signatures if s != signature]
+        self._dead_targets.pop(action.target.nid or "", None)
+        self._dead_targets.pop(action.target.element_id or "", None)
+        self._executed.append({
+            "sig": signature,
+            "verb": action.action,
+            "nid": action.target.nid or "",
+            "eid": action.target.element_id or "",
+            "name": action.target.name or "",
+        })
+        self._executed = self._executed[-8:]
+        self.history.append({
+            "step": self.step,
+            "summary": "%s (%s)" % (action.action, redact_preview(action)),
+            "verdict": "verified",
+            "detail": "; ".join(verdict.signals[:3]),
+        })
 
     async def step_once(self, obs: Observation) -> tuple:
         """observe -> reason -> policy -> execute -> verify.
@@ -981,35 +1069,11 @@ class Task:
             verdict = verifier.verify(action, obs, after, result, self._last_typed)
 
         if verdict.verdict == "success":
-            if action.action in ("click", "keypress", "submit"):
-                self._last_typed = ""
-            self.consecutive_verify_failures = 0
-            # An action that worked is not evidence of going in circles. Forget
-            # it, so a later legitimate repeat of the same shape is not refused
-            # for something that succeeded.
-            self._recent_signatures = [s for s in self._recent_signatures if s != signature]
-            self._dead_targets.pop(action.target.nid or "", None)
-            self._dead_targets.pop(action.target.element_id or "", None)
-            # Remembered for the cycle breaker, which needs the actions that
-            # worked -- those are the ones that can cancel each other out.
-            self._executed.append({
-                "sig": signature,
-                "verb": action.action,
-                "nid": action.target.nid or "",
-                "eid": action.target.element_id or "",
-                "name": action.target.name or "",
-            })
-            self._executed = self._executed[-8:]
+            self._record_verified_action(action, verdict, signature)
             await bus.emit("ACTION_VERIFIED", {
                 "action_id": action.action_id, "action": action.action,
                 "verdict": verdict.model_dump(),
             }, task_id=self.task_id, step=self.step)
-            self.history.append({
-                "step": self.step,
-                "summary": "%s (%s)" % (action.action, redact_preview(action)),
-                "verdict": "verified",
-                "detail": "; ".join(verdict.signals[:3]),
-            })
             return after, None
 
         # A page that is still working is not a failed action. Re-observe with
@@ -1026,18 +1090,12 @@ class Task:
             settled = await self.observe()
             verdict = verifier.verify(action, obs, settled, result, self._last_typed)
             if verdict.verdict == "success":
-                self.consecutive_verify_failures = 0
+                self._record_verified_action(action, verdict, signature)
                 await bus.emit("ACTION_VERIFIED", {
                     "action_id": action.action_id, "action": action.action,
                     "verdict": verdict.model_dump(),
                     "note": "confirmed once the page finished loading",
                 }, task_id=self.task_id, step=self.step)
-                self.history.append({
-                    "step": self.step,
-                    "summary": "%s (%s)" % (action.action, redact_preview(action)),
-                    "verdict": "verified",
-                    "detail": "; ".join(verdict.signals[:3]),
-                })
                 return settled, None
 
             after = settled
@@ -1154,6 +1212,14 @@ class Task:
                 return ("the summary claims the browser reached %s, but the live "
                         "observation says it is on %s" % (host, obs.url))
 
+        if CART_TASK_INTENT.search(self.command) and not _cart_confirmation_visible(obs):
+            return (
+                "the live page does not show that an item was added to the cart. "
+                "A visible Add to cart button is only an available action, not proof "
+                "of success. Inspect the result, confirm an Added to cart or Go to "
+                "cart state, and only then finish; otherwise report the blocker."
+            )
+
         verified = [h for h in self.history if h.get("verdict") == "verified"]
         if verified:
             return None
@@ -1216,12 +1282,7 @@ class Task:
             return
 
         def usable(tab: Dict[str, Any]) -> bool:
-            tab_url = (tab.get("url") or "").strip()
-            if not tab_url.startswith(("http://", "https://")):
-                return False
-            return not any(
-                marker in tab_url for marker in ("/cockpit", "chrome-extension://")
-            )
+            return _is_reusable_tab_url(tab.get("url") or "")
 
         reused: Optional[Dict[str, Any]] = None
         try:
@@ -1240,7 +1301,8 @@ class Task:
 
         if reused is not None:
             tab_id = reused.get("id")
-            where = (reused.get("url") or "")[:80]
+            original_url = reused.get("url") or ""
+            where = original_url[:80]
             await bus.emit("ACTION_EXECUTING", {
                 "action": "navigate", "preview": "open " + url,
                 "note": "reused the tab already open at %s instead of "
@@ -1249,8 +1311,111 @@ class Task:
             try:
                 res = await bridge.request("navigate", {"url": url, "tab_id": tab_id},
                                            task_id=self.task_id)
-            except BridgeError:
-                reused = None
+            except BridgeError as first_error:
+                # The extension may have applied chrome.tabs.update before its
+                # reply timed out. Check the existing tab before considering a
+                # fallback: opening a second tab here is how slow sites end up
+                # multiplying tabs while the original page is still loading.
+                try:
+                    state = await bridge.request("tabs", {}, task_id=self.task_id)
+                except BridgeError as state_error:
+                    raise BridgeError(
+                        "navigation result could not be confirmed; stopped to avoid "
+                        "opening a duplicate tab (%s; tab check: %s)"
+                        % (first_error, state_error)
+                    ) from first_error
+                state = state or {}
+
+                current = next(
+                    (tab for tab in (state or {}).get("tabs", [])
+                     if tab.get("id") == tab_id),
+                    None,
+                )
+                current_url = (current or {}).get("url") or ""
+                if current and usable(current) and (
+                    current_url == url or current_url != original_url
+                ):
+                    await bus.emit("ACTION_EXECUTED", {
+                        "action": "navigate",
+                        "result": {
+                            "tab_id": tab_id,
+                            "to": current_url,
+                            "reply_lost": True,
+                        },
+                        "note": "the existing tab moved despite a delayed navigation reply",
+                    }, task_id=self.task_id, step=0)
+                    return
+
+                if current and usable(current):
+                    # Retry once against that same tab. If it still fails,
+                    # stop with an explicit error instead of opening another.
+                    try:
+                        res = await bridge.request(
+                            "navigate", {"url": url, "tab_id": tab_id},
+                            task_id=self.task_id,
+                        )
+                    except BridgeError as retry_error:
+                        try:
+                            state = await bridge.request("tabs", {}, task_id=self.task_id)
+                        except BridgeError as state_error:
+                            raise BridgeError(
+                                "navigation remains unconfirmed; no extra tab was opened "
+                                "(%s; tab check: %s)" % (retry_error, state_error)
+                            ) from retry_error
+                        state = state or {}
+                        landed = next(
+                            (tab for tab in (state or {}).get("tabs", [])
+                             if tab.get("id") == tab_id),
+                            None,
+                        )
+                        landed_url = (landed or {}).get("url") or ""
+                        if landed and usable(landed) and (
+                            landed_url == url or landed_url != original_url
+                        ):
+                            await bus.emit("ACTION_EXECUTED", {
+                                "action": "navigate",
+                                "result": {
+                                    "tab_id": tab_id,
+                                    "to": landed_url,
+                                    "reply_lost": True,
+                                },
+                                "note": "the same tab navigated after the retry reply was delayed",
+                            }, task_id=self.task_id, step=0)
+                            return
+                        raise BridgeError(
+                            "navigation failed in the existing tab; no extra tab was "
+                            "opened (%s)" % retry_error
+                        ) from retry_error
+                    else:
+                        await bus.emit("ACTION_EXECUTED", {
+                            "action": "navigate", "result": res,
+                        }, task_id=self.task_id, step=0)
+                        return
+
+                # The original tab disappeared. Reuse another existing page if
+                # one remains; only create a new tab when none can be driven.
+                candidates = sorted(
+                    (tab for tab in (state or {}).get("tabs", []) if usable(tab)),
+                    key=lambda tab: 0 if tab.get("id") == state.get("active_tab_id") else 1,
+                )
+                if candidates:
+                    replacement_id = candidates[0].get("id")
+                    try:
+                        res = await bridge.request(
+                            "navigate", {"url": url, "tab_id": replacement_id},
+                            task_id=self.task_id,
+                        )
+                    except BridgeError as replacement_error:
+                        raise BridgeError(
+                            "the working tab disappeared and navigation in the remaining "
+                            "tab failed; no duplicate tab was opened (%s)"
+                            % replacement_error
+                        ) from replacement_error
+                    await bus.emit("ACTION_EXECUTED", {
+                        "action": "navigate", "result": res,
+                        "note": "reused another existing web tab after the original disappeared",
+                    }, task_id=self.task_id, step=0)
+                    return
             else:
                 await bus.emit("ACTION_EXECUTED", {"action": "navigate", "result": res},
                                task_id=self.task_id, step=0)
@@ -1355,12 +1520,15 @@ class Task:
             }, task_id=self.task_id, step=self.step)
             return obs
 
-        obs.page_text = info["text"]
-        self._document_cache[obs.url] = info["text"]
+        text, redactions = redact_text(info["text"])
+        obs.page_text = text
+        obs.pii_redactions = {**(obs.pii_redactions or {}), **redactions}
+        self._document_cache[obs.url] = text
         await bus.emit("DOCUMENT_READ", {
             "url": obs.url, "ok": True, "pages": info["pages"],
             "pages_with_text": info["pages_with_text"],
             "chars": len(info["text"]), "bytes": info["bytes"],
+            "pii_redactions": redactions,
         }, task_id=self.task_id, step=self.step)
         return obs
 
@@ -1399,12 +1567,21 @@ class Task:
         image = shot.get("screenshot") or ""
         if not image:
             return obs
+
+        if not shot.get("masked"):
+            obs.screenshot_error = "unmasked screenshot withheld before model call"
+            obs.mask_note = shot.get("mask_note") or "the capture could not be masked"
+            obs.errors = list(obs.errors) + [
+                "this page cannot be read safely because its screenshot was unmasked"
+            ]
+            return obs
+
         self.last_screenshot = image
 
         try:
             seen = await llm.call_vision(
                 "reasoner", self.VISION_SYSTEM,
-                "The page is at %s. Transcribe it." % (shot.get("url") or obs.url),
+                "Transcribe the screenshot.",
                 image, task_id=self.task_id, step=self.step,
             )
         except ModelError as exc:
@@ -1752,7 +1929,20 @@ class Registry:
         task = self.create(command, pre_approved=pre_approved, privacy_mode=privacy_mode,
                            effort=effort, answer_only=answer_only)
         self.active_task_id = task.task_id
-        self._running = asyncio.create_task(task.run())
+
+        async def run_and_release() -> None:
+            try:
+                await task.run()
+            finally:
+                # Health and the cockpit use this field to mean "currently
+                # running". Keeping the last ID forever made a completed or
+                # cancelled task look live until another task started.
+                if self.active_task_id == task.task_id:
+                    self.active_task_id = None
+                if self._running is asyncio.current_task():
+                    self._running = None
+
+        self._running = asyncio.create_task(run_and_release())
         return task
 
     def get(self, task_id: Optional[str]) -> Optional[Task]:

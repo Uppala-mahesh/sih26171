@@ -6,10 +6,10 @@ Drishti (drishti - *sight*) is a closed-loop computer-use agent that drives **yo
 own Chrome profile**, and performs its visual perception **on-device**, before
 anything is sent to a cloud reasoner.
 
-It answers to SIH26171's core requirement: the browser is the privacy boundary.
-PII detection, screenshot masking, OCR verification and visual grounding all run
-inside the extension on packaged models. Only sanitized context ever leaves the
-machine.
+It answers to SIH26171's core requirement: the operator's machine is the local
+privacy boundary. PII detection, person-name NER, screenshot masking, OCR
+verification and visual grounding run in the extension on packaged models.
+Only sanitized context ever leaves the machine.
 
 ## Why this exists
 
@@ -19,13 +19,22 @@ identity-document form, a hospital portal, or an enterprise app. Drishti runs
 perception locally and transmits only what survived redaction:
 
 ```
-RAW PAGE --> LOCAL DETECTION --> LOCAL REDACTION --> SANITIZED --> NETWORK
-              (in the page,       (in the page,      (placeholders,
-               before serialise)   before capture)    box masks)
+RAW PAGE --> LOCAL EXTENSION NER --> LOCAL REDACTION --> SANITIZED --> NETWORK
+              (runtime message,     (in the page,       (placeholders,
+               on this machine)     before capture)     box masks)
 ```
 
-Redacting *after* transmission would defeat the purpose. The invariant here is
-that a raw sensitive value is never serialised, captured, or sent.
+Redacting *after network transmission* would defeat the purpose. A bounded text
+sample may cross the local Chrome extension runtime for NER; raw values never
+reach the server, audit stream, or remote model.
+
+The remote reasoner receives a site origin only. Full page/link URLs (paths,
+queries, fragments and user-info) and browser tab titles are withheld; complete
+URLs remain local for navigation and verification.
+
+Extracted PDF text is passed through the server-side PII redactor before it is
+cached or sent to a model. Screenshots are withheld if they cannot be masked or
+if on-device OCR verification fails.
 
 ## Real workflow demo
 
@@ -79,7 +88,7 @@ PLANNER ──────────► short ordered plan (goals, not clicks)
 ┌───────────────────────── the loop ─────────────────────────┐
 │                                                            │
 │  OBSERVE   content script walks the live DOM               │
-│     │      → redacts PII before anything leaves the page   │
+│     │      → redacts PII before any outbound request is sent   │
 │     ▼                                                      │
 │  REASON    one observation in, ONE ActionProposal out      │
 │     │      (Pydantic-validated; the model cannot invent    │
@@ -269,8 +278,8 @@ curl http://127.0.0.1:8787/tasks/<task_id>/audit   # the whole stream
 
 ```bash
 npm run gates      # G1-G14 anti-pretence gates (grep-enforced)
-npm test           # 146 JS tests (walker, redaction, keepalive, manifest)
-npm run test:py    # 244 Python tests (schema, policy, verifier, knowledge)
+npm test           # frontend test suite (walker, local NER, redaction, masking, manifest)
+npm run test:py    # Python test suite (schema, policy, verifier, knowledge, privacy egress)
 npm run smoke      # six-case end-to-end smoke suite against the real browser
 npm run demo       # 13-case capability demonstration suite
 ```
@@ -369,6 +378,9 @@ Full engineering documentation lives in [`docs/`](docs/README.md):
 | [Backlog & sprints](docs/03-agile/backlog.md) | 5 epics, 94 points delivered, DoD, impediments |
 | [Test strategy](docs/04-quality/test-strategy.md) | Gates, layers, coverage priorities, known gaps |
 | [Evidence](docs/06-evidence/verification.json) | Machine-produced numbers from the 11 Oct 2026 run; the counts above are newer |
+| [Project knowledge](PROJECT-KNOWLEDGE.md) | Deep handover for a new session: architecture, invariants, evidence, limitations, Q&A and onboarding prompt |
+
+Review-II material — briefing, technical dossier, deck and TBP report — is in [`docs/review2/`](docs/review2/).
 
 ## Verification status
 
@@ -376,7 +388,7 @@ Full engineering documentation lives in [`docs/`](docs/README.md):
 |---|---|
 | Anti-pretence gates | **14 / 14** |
 | JavaScript tests | **146 passed** |
-| Python tests | **244 passed** |
+| Python tests | **249 passed** |
 | Capability suite | **13 / 13** (20 Nov 2026) |
 | Production build | clean |
 | ESLint | clean |

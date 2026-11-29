@@ -434,6 +434,76 @@ main {
 }
 .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .col + .col { border-left: 1px solid var(--hairline); }
+.detail-col { overflow: hidden; }
+
+.detail-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 0;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface);
+  scrollbar-width: thin;
+}
+.detail-tab {
+  position: relative;
+  flex: 0 0 auto;
+  min-height: 42px;
+  padding: 0 15px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--dim2);
+  font: 500 10px/1 var(--mono);
+  letter-spacing: .045em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.detail-tab:hover { color: var(--text); background: var(--surface-2); }
+.detail-tab.active {
+  color: var(--text);
+  border-bottom-color: var(--agent);
+  background: var(--surface);
+}
+.detail-tab:focus-visible { z-index: 1; outline-offset: -3px; }
+.detail-panel { display: flex; flex: 1; min-height: 0; }
+.detail-panel[hidden] { display: none; }
+.detail-panel > .sec { flex: 1; border-bottom: 0; }
+.detail-panel .body { flex: 1; }
+.detail-panel .body#meter { flex: 0 0 auto; }
+.detail-panel .verdict-notes { padding: 0 var(--s4) var(--s3); }
+
+.action-log { padding: 0; }
+.action-entry {
+  padding: var(--s3) var(--s4);
+  border-bottom: 1px solid var(--hairline-faint);
+}
+.action-entry:last-child { border-bottom: 0; }
+.action-entry-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  margin-bottom: 3px;
+}
+.action-entry .action-type {
+  color: var(--agent);
+  font: 500 10px/1.4 var(--mono);
+  letter-spacing: .025em;
+}
+.action-entry .action-type.ok { color: var(--ok); }
+.action-entry .action-type.bad { color: var(--refuse); }
+.action-entry .action-type.warn { color: var(--human); }
+.action-entry .action-type.hi { color: var(--model); }
+.action-entry .action-time {
+  margin-left: auto;
+  color: var(--dim2);
+  font: 10px/1.4 var(--mono);
+}
+.action-entry .action-detail { color: var(--dim); overflow-wrap: anywhere; }
+.screenshot-panel { display: flex; align-items: center; justify-content: center; }
+.screenshot-panel img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
 
 .sec {
   display: flex; flex-direction: column;

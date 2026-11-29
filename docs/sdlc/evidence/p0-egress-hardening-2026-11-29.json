@@ -1,0 +1,54 @@
+{
+  "date": "2026-11-29",
+  "scope": "Provider-bound browser context and visual/PDF fallbacks",
+  "findings": [
+    {
+      "severity": "HIGH",
+      "status": "fixed",
+      "issue": "Full page, tab, and link URLs, titles, and URL-bearing tab notes could reach provider prompts.",
+      "change": "Model context now uses origins only, omits titles, and withholds embedded URLs in tab notes."
+    },
+    {
+      "severity": "HIGH",
+      "status": "fixed",
+      "issue": "Extracted PDF text bypassed server-side PII redaction before model context.",
+      "change": "PDF text is redacted before it is cached or sent to the reasoner."
+    },
+    {
+      "severity": "HIGH",
+      "status": "fixed",
+      "issue": "Unmasked screenshots and screenshots without successful OCR verification could be eligible for model reasoning.",
+      "change": "Unmasked screenshots are rejected before vision calls; screenshot bytes are withheld when OCR verification fails."
+    }
+  ],
+  "verification": {
+    "python_tests": {
+      "command": "npm run test:py",
+      "exit_code": 0,
+      "result": "249 passed"
+    },
+    "javascript_tests": {
+      "command": "npm test",
+      "exit_code": 0,
+      "result": "146 passed"
+    },
+    "quality_gates": {
+      "command": "npm run gates",
+      "exit_code": 0,
+      "result": "14/14 passed"
+    },
+    "build": {
+      "command": "npm run build",
+      "exit_code": 0,
+      "result": "TypeScript build and Vite production build passed"
+    },
+    "provider_wire_tests": {
+      "method": "httpx.MockTransport captures serialized provider request bodies",
+      "result": "Sensitive URL and PDF email canaries absent; unmasked screenshot rejected; masked-vision prompt contains no full page URL."
+    }
+  },
+  "limitations": [
+    "MockTransport validates serialized requests at the provider HTTP client boundary; no live external provider call or real-browser network capture was performed.",
+    "No real-browser teardown test was performed."
+  ]
+}

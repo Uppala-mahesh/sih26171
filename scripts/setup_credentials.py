@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import getpass
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -78,6 +79,8 @@ def add(name: str) -> None:
 
     data[name] = {"match_url": match, "label": label, "fields": fields}
     VAULT_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    if os.name != "nt":
+        os.chmod(VAULT_PATH, 0o600)
     print("\nSaved %d field(s) for %r, bound to %s" % (len(fields), name, match))
     print("Slots the agent can now name: %s"
           % ", ".join("%s.%s" % (name, f) for f in fields))

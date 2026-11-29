@@ -82,28 +82,58 @@
     </div>
   </div>
 
-  <div class="col">
-    <div class="sec">
-      <h2>Plan</h2>
-      <div class="body" id="plan" style="max-height:176px"><div class="empty">No plan yet.</div></div>
+  <div class="col detail-col">
+    <div class="detail-tabs" role="tablist" aria-label="Task details">
+      <button type="button" id="tab-plan" class="detail-tab active" role="tab" aria-selected="true" aria-controls="panel-plan" tabindex="0" data-detail-tab="plan">Plan</button>
+      <button type="button" id="tab-actions" class="detail-tab" role="tab" aria-selected="false" aria-controls="panel-actions" tabindex="-1" data-detail-tab="actions">Actions</button>
+      <button type="button" id="tab-decisions" class="detail-tab" role="tab" aria-selected="false" aria-controls="panel-decisions" tabindex="-1" data-detail-tab="decisions">Decisions</button>
+      <button type="button" id="tab-screenshots" class="detail-tab" role="tab" aria-selected="false" aria-controls="panel-screenshots" tabindex="-1" data-detail-tab="screenshots">Screenshots</button>
+      <button type="button" id="tab-perception" class="detail-tab" role="tab" aria-selected="false" aria-controls="panel-perception" tabindex="-1" data-detail-tab="perception">Perception</button>
+      <button type="button" id="tab-observation" class="detail-tab" role="tab" aria-selected="false" aria-controls="panel-observation" tabindex="-1" data-detail-tab="observation">Observation</button>
     </div>
-    <div class="sec">
-      <h2>Perception</h2>
-      <div class="body" id="meter" style="padding-top:12px"></div>
-      <div id="verdict-notes" class="verdict-notes" style="padding:0 16px" role="status" aria-live="polite"></div>
-    </div>
-    <div class="sec">
-      <h2>Observation</h2>
-      <div class="body" id="obs" style="max-height:186px"><div class="empty">No observation yet.</div></div>
-    </div>
-    <div class="sec" style="flex:1">
-      <h2>Decisions</h2>
-      <div class="body" id="dec"><div class="empty">No decisions yet.</div></div>
-    </div>
-    <div class="sec">
-      <h2>Last screenshot (sensitive regions blacked out)</h2>
-      <div class="body" id="shot" style="max-height:196px"><div class="empty">None captured yet.</div></div>
-    </div>
+
+    <section class="detail-panel" id="panel-plan" role="tabpanel" aria-labelledby="tab-plan" data-detail-panel="plan">
+      <div class="sec">
+        <h2>Plan <span class="sub">generated from the command</span></h2>
+        <div class="body" id="plan"><div class="empty">No plan yet.</div></div>
+      </div>
+    </section>
+
+    <section class="detail-panel" id="panel-actions" role="tabpanel" aria-labelledby="tab-actions" data-detail-panel="actions" hidden>
+      <div class="sec">
+        <h2>Actions <span class="sub">proposed, executed, and verified</span></h2>
+        <div class="body action-log" id="actions" role="log" aria-live="polite" aria-label="Action history"><div class="empty">No actions yet.</div></div>
+      </div>
+    </section>
+
+    <section class="detail-panel" id="panel-decisions" role="tabpanel" aria-labelledby="tab-decisions" data-detail-panel="decisions" hidden>
+      <div class="sec">
+        <h2>Decisions <span class="sub">policy rules and approvals</span></h2>
+        <div class="body" id="dec"><div class="empty">No decisions yet.</div></div>
+      </div>
+    </section>
+
+    <section class="detail-panel" id="panel-screenshots" role="tabpanel" aria-labelledby="tab-screenshots" data-detail-panel="screenshots" hidden>
+      <div class="sec">
+        <h2>Redacted screenshots <span class="sub">sensitive regions are blacked out</span></h2>
+        <div class="body screenshot-panel" id="shot"><div class="empty">None captured yet.</div></div>
+      </div>
+    </section>
+
+    <section class="detail-panel" id="panel-perception" role="tabpanel" aria-labelledby="tab-perception" data-detail-panel="perception" hidden>
+      <div class="sec">
+        <h2>Perception <span class="sub">coverage and verdict</span></h2>
+        <div class="body" id="meter"></div>
+        <div id="verdict-notes" class="verdict-notes" role="status" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section class="detail-panel" id="panel-observation" role="tabpanel" aria-labelledby="tab-observation" data-detail-panel="observation" hidden>
+      <div class="sec">
+        <h2>Observation <span class="sub">latest browser state</span></h2>
+        <div class="body" id="obs"><div class="empty">No observation yet.</div></div>
+      </div>
+    </section>
   </div>
 </main>
 
@@ -133,6 +163,40 @@ var COCKPIT_TOKEN = '__DRISHTI_COCKPIT_TOKEN__';
   var cockpitSessionId = null, browserConnected = false, runtimeReloading = false;
   var cockpitHelloReceived = false, taskRunning = false;
   var firstEvent = true;
+
+  var detailTabButtons = Array.prototype.slice.call(
+    document.querySelectorAll('[data-detail-tab]')
+  );
+  var detailTabPanels = Array.prototype.slice.call(
+    document.querySelectorAll('[data-detail-panel]')
+  );
+  function activateDetailTab(name, focusTab) {
+    detailTabButtons.forEach(function (button) {
+      var active = button.getAttribute('data-detail-tab') === name;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-selected', active ? 'true' : 'false');
+      button.tabIndex = active ? 0 : -1;
+      if (active && focusTab) button.focus();
+    });
+    detailTabPanels.forEach(function (panel) {
+      panel.hidden = panel.getAttribute('data-detail-panel') !== name;
+    });
+  }
+  detailTabButtons.forEach(function (button, index) {
+    button.addEventListener('click', function () {
+      activateDetailTab(button.getAttribute('data-detail-tab'), false);
+    });
+    button.addEventListener('keydown', function (event) {
+      var next = index;
+      if (event.key === 'ArrowRight') next = (index + 1) % detailTabButtons.length;
+      else if (event.key === 'ArrowLeft') next = (index - 1 + detailTabButtons.length) % detailTabButtons.length;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = detailTabButtons.length - 1;
+      else return;
+      event.preventDefault();
+      activateDetailTab(detailTabButtons[next].getAttribute('data-detail-tab'), true);
+    });
+  });
 
   var CLASS = {
     TASK_CREATED:'act', PLAN_GENERATED:'act', OBSERVATION_RECEIVED:'dim',
@@ -385,6 +449,39 @@ var COCKPIT_TOKEN = '__DRISHTI_COCKPIT_TOKEN__';
     document.getElementById('plan').innerHTML = h;
   }
 
+  var actionEl = document.getElementById('actions'), actionFirst = true;
+  var actionEvents = {
+    ACTION_PROPOSED:true, ACTION_EXECUTING:true, ACTION_EXECUTED:true,
+    ACTION_FAILED:true, ACTION_VERIFIED:true, VERIFICATION_FAILED:true,
+    POLICY_APPROVED:true, POLICY_DENIED:true, CONFIRMATION_REQUESTED:true,
+    CONFIRMATION_GRANTED:true, CONFIRMATION_DENIED:true,
+    RECOVERY_STARTED:true, RECOVERY_COMPLETED:true
+  };
+  function resetTaskPanels() {
+    document.getElementById('plan').innerHTML = '<div class="empty">No plan yet.</div>';
+    actionEl.innerHTML = '<div class="empty">No actions yet.</div>';
+    actionFirst = true;
+    decEl.innerHTML = '<div class="empty">No decisions yet.</div>';
+    decFirst = true;
+    document.getElementById('meter').innerHTML = '';
+    document.getElementById('verdict-notes').textContent = '';
+    document.getElementById('obs').innerHTML = '<div class="empty">No observation yet.</div>';
+    document.getElementById('shot').innerHTML = '<div class="empty">None captured yet.</div>';
+  }
+  function renderAction(e) {
+    if (actionFirst) { actionEl.innerHTML = ''; actionFirst = false; }
+    var wasAtBottom = actionEl.scrollHeight - actionEl.scrollTop - actionEl.clientHeight < 60;
+    var row = document.createElement('article');
+    row.className = 'action-entry';
+    row.innerHTML = '<div class="action-entry-head">'
+      + '<span class="action-type ' + (CLASS[e.type] || 'dim') + '">' + esc(e.type) + '</span>'
+      + '<span class="action-time">' + clock(e.ts) + '</span></div>'
+      + '<div class="action-detail">' + esc(describe(e)) + '</div>';
+    actionEl.appendChild(row);
+    while (actionEl.children.length > 120) actionEl.removeChild(actionEl.firstChild);
+    if (wasAtBottom) actionEl.scrollTop = actionEl.scrollHeight;
+  }
+
   /* The exposure meter: how much of THIS observation was actually perceived,
      and by which path. SIH26171 weights visual-context accuracy at 25% and
      until now nothing on screen showed it. Every number below comes from the
@@ -474,8 +571,10 @@ var COCKPIT_TOKEN = '__DRISHTI_COCKPIT_TOKEN__';
   }
 
   function showShot(b64) {
-    document.getElementById('shot').innerHTML =
-      '<img alt="screenshot with sensitive regions blacked out" src="data:image/jpeg;base64,' + b64 + '">';
+    var image = document.createElement('img');
+    image.alt = 'screenshot with sensitive regions blacked out';
+    image.src = 'data:image/jpeg;base64,' + b64;
+    document.getElementById('shot').replaceChildren(image);
   }
 
   function showShotError(message) {
@@ -532,12 +631,18 @@ function openModal(p) {
       + '<dt>agent reason</dt><dd>' + esc(p.reason) + '</dd>'
       + '<dt>rules fired</dt><dd><code>' + esc(((p.decision || {}).rules_fired || []).join(', ') || 'none') + '</code></dd>'
       + '<dt>timeout</dt><dd>' + esc(p.timeout_s) + 's, then it cancels itself</dd></dl>';
+    var modalBody = document.getElementById('modal-body');
+    modalBody.innerHTML = h;
     if (p.screenshot) {
-      h += '<div class="modal-label">Page as the agent saw it, sensitive regions blacked out</div>'
-        + '<img alt="page at the moment of the request, with sensitive regions blacked out" '
-        + 'src="data:image/jpeg;base64,' + p.screenshot + '">';
+      var screenshotLabel = document.createElement('div');
+      screenshotLabel.className = 'modal-label';
+      screenshotLabel.textContent = 'Page as the agent saw it, sensitive regions blacked out';
+      var image = document.createElement('img');
+      image.alt = 'page at the moment of the request, with sensitive regions blacked out';
+      image.src = 'data:image/jpeg;base64,' + p.screenshot;
+      modalBody.appendChild(screenshotLabel);
+      modalBody.appendChild(image);
     }
-    document.getElementById('modal-body').innerHTML = h;
     modalBg.classList.add('show');
     // Move focus into the dialog so a keyboard user is not left behind it.
     var approve = document.getElementById('approve');
@@ -566,13 +671,18 @@ function openModal(p) {
   function handle(e) {
     if (e.type !== 'PONG') push(e);
     trackStats(e);
+    if (actionEvents[e.type]) renderAction(e);
     if (e.task_id) {
       activeTask = e.task_id; set('p-task', e.task_id);
       document.getElementById('compliance').disabled = false;
     }
     var p = e.payload || {};
 
-    if (e.type === 'TASK_CREATED') { resetPipeline(); taskRunning = true; }
+    if (e.type === 'TASK_CREATED') {
+      resetPipeline();
+      resetTaskPanels();
+      taskRunning = true;
+    }
     var stage = EVENT_STAGE[e.type];
     if (stage) setStage(stage, e.type === 'POLICY_DENIED' || e.type === 'ACTION_FAILED' || e.type === 'VERIFICATION_FAILED');
     if (e.type === 'RECOVERY_STARTED') pipelineEl.classList.add('recovering');
@@ -667,11 +777,19 @@ function openModal(p) {
       ['drishti.v1', 'auth.' + COCKPIT_TOKEN]);
     ws.onopen = function () { set('p-ws', 'cockpit: live', 'on'); };
     ws.onclose = function (ev) {
-      set('p-ws', ev.code === 4401 ? 'cockpit: unauthorised' : 'cockpit: reconnecting', 'off');
+      if (ev.code === 4401) {
+        set('p-ws', 'cockpit: unauthorised', 'off');
+        ws = null;
+        return;
+      }
+      set('p-ws', 'cockpit: reconnecting', 'off');
       setTimeout(connect, 1500);
     };
     ws.onmessage = function (ev) {
-      var m = JSON.parse(ev.data);
+      var m;
+      try { m = JSON.parse(ev.data); }
+      catch (err) { return; }
+      if (!m || typeof m !== 'object') return;
       if (m.type === 'HELLO') {
         cockpitHelloReceived = true;
         browserConnected = !!m.payload.browser_connected;

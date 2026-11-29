@@ -13,8 +13,6 @@ from __future__ import annotations
 
 import re
 from typing import List, Optional
-from urllib.parse import urlparse
-
 from .schemas import ALLOWED_ACTIONS, ActionProposal, Observation, PolicyDecision
 from .vault import VaultError, vault
 

@@ -11,8 +11,10 @@ Invalid JSON gets exactly one corrective retry, then the step fails honestly.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import ValidationError
 
@@ -22,6 +24,8 @@ from .redaction import redact_structure
 from .knowledge import GENERIC_HINTS, hints_for
 from .vault import vault
 from .schemas import ActionProposal, Observation, Plan
+
+_URL_IN_TEXT = re.compile(r"\b(?:https?|chrome|file)://[^\s<>'\"()]+", re.I)
 
 # How much page text to send per reasoning step. Enough to actually answer a
 # question about the page -- an inbox or a results list is mostly text, and an
@@ -65,6 +69,13 @@ GROUNDING
   "this page", "summarise this" or similar, do not answer about a different
   page: call `fail` and say which page you cannot read. Answering confidently
   about the wrong page is the worst thing you can do.
+- A page mismatch warning does not block a task that explicitly names a
+  destination (for example, "go to the requested destination"). Continue there;
+  only refuse when the user asked you to act on or describe the page currently
+  in front of them.
+- For shopping tasks, once a product page is open, use its listed Add to cart
+  control if present. Do not keep scrolling when the viewport position did not
+  change; switch to a listed control or explain the specific blocker.
 - Read `page_text` for information the user asked for (prices, copy, banners).
   Read `elements` for things you can act on. Both are part of the observation.
 - You may only target elements by the `eid` values present in this observation.
@@ -92,14 +103,16 @@ navigate(params.url)          open a URL in the current tab
 open_tab(params.url)          open a new tab (use for comparing two sites)
 switch_tab(target.tab_id)     focus an existing tab. target.tab_id is REQUIRED --
                               take it from observation.tabs, never omit it.
-                              Only switch to a tab you can NAME from its title
-                              or url. If no open tab is plainly the site you
-                              need, `navigate` there instead: a leftover tab
-                              whose url merely looks related is not the site,
-                              and landing on it wastes the rest of the run
+                              Identify it using `site_origin`; full URLs and
+                              titles are withheld for privacy. If no open tab
+                              is plainly the site you need, `navigate` there
+                              instead.
 close_tab(target.tab_id)      only tabs the agent opened
 back / forward                history
 click(target.element_id)      click a real element
+                              Link rows expose only `link_origin`, never the
+                              path, query, fragment, or URL credentials. Click
+                              the grounded link instead of reconstructing it.
 type(target.element_id, params.text)   set a field's text (works on
                               contenteditable composers too)
 keypress(params.key_combo)    "Enter", "Escape", "ctrl+k", ...
@@ -315,6 +328,34 @@ Return JSON exactly:
  "confidence": 0.0-1.0}"""
 
 
+def _model_site_origin(url: str) -> str:
+    """Expose only an HTTP(S) origin to the model, never URL secrets.
+
+    URL paths, query strings, fragments and user-info can contain account data,
+    reset tokens or other private values. The loop retains the complete URL for
+    local navigation and verification; the reasoner only needs the site origin.
+    """
+    try:
+        parts = urlsplit(url)
+        if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+            return "[URL WITHHELD]"
+        raw_host = parts.hostname.lower()
+        if ":" in raw_host:
+            host = "[" + raw_host + "]"
+        else:
+            host = raw_host.encode("idna").decode("ascii")
+        port = parts.port
+        netloc = host + ((":" + str(port)) if port is not None else "")
+        return urlunsplit((parts.scheme.lower(), netloc, "", "", ""))
+    except (UnicodeError, ValueError):
+        return "[URL WITHHELD]"
+
+
+def _model_note_without_urls(note: str) -> str:
+    """Keep useful note/quote text but never forward URLs embedded in it."""
+    return _URL_IN_TEXT.sub("[URL WITHHELD]", note)
+
+
 def _compact_elements(obs: Observation, limit: int = 45, name_cap: int = 60,
                       dead: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
     """Trim the observation to what the model needs to choose an element.
@@ -352,8 +393,7 @@ def _compact_elements(obs: Observation, limit: int = 45, name_cap: int = 60,
         if el.input_type and el.input_type not in ("text", "button"):
             row["input_type"] = el.input_type
         if el.href:
-            # The path is what distinguishes links; the query string rarely is.
-            row["href"] = el.href.split("?")[0][:70]
+            row["link_origin"] = _model_site_origin(el.href)
         if not el.in_viewport:
             row["offscreen"] = True
         if el.is_protected:
@@ -381,8 +421,7 @@ def _observation_digest(obs: Observation, tier: int = 0,
     text_cap = (PAGE_TEXT_BUDGET, 900, 0)[tier]
 
     digest: Dict[str, Any] = {
-        "url": obs.url,
-        "title": obs.title[:90],
+        "site_origin": _model_site_origin(obs.url),
         "page_state": {
             "loading": obs.page_state.loading,
             "overlay_present": obs.page_state.overlay_present,
@@ -407,14 +446,10 @@ def _observation_digest(obs: Observation, tier: int = 0,
     if tier == 0:
         digest["scroll"] = obs.scroll
         digest["focused_element"] = obs.focused_element
-        # The title, not just the URL. A truncated hostname is not enough to
-        # tell tabs apart: an unrelated leftover tab can have a host that reads
-        # like the kind of site you want, while the tab actually holding the
-        # conversation is only identifiable by what it calls itself. Switching
-        # to a tab because its URL looked plausible is a guess, and a wrong
-        # guess here wastes the rest of the run.
-        digest["tabs"] = [{"tab_id": t.tab_id, "url": t.url[:70],
-                           "title": t.title[:60], "active": t.active,
+        # Full URLs and titles may contain private values. Origins still let
+        # the model distinguish ordinary site tabs without exposing paths.
+        digest["tabs"] = [{"tab_id": t.tab_id, "site_origin": _model_site_origin(t.url),
+                           "active": t.active,
                            "agent_owned": t.agent_owned} for t in obs.tabs]
     if obs.ocr_regions and tier == 0:
         # Text the on-device OCR pass read directly off the screenshot --
@@ -428,7 +463,9 @@ def _observation_digest(obs: Observation, tier: int = 0,
     if obs.errors:
         digest["errors"] = obs.errors[:3]
     if obs.user_tab_note:
-        digest["WARNING_about_which_page_this_is"] = obs.user_tab_note
+        digest["WARNING_about_which_page_this_is"] = _model_note_without_urls(
+            obs.user_tab_note
+        )
     return digest
 
 

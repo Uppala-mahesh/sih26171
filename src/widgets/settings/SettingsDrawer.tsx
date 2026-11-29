@@ -5,6 +5,7 @@ import {
   Divider,
   Drawer,
   Input,
+  Select,
   Typography,
   message,
 } from 'antd'
@@ -26,6 +27,8 @@ type SettingsDrawerProps = {
 type HealthSnapshot = {
   browserConnected: boolean
   modelChain: string[]
+  reasoningProvider: string | null
+  reasoningModel: string | null
   activeTask: string | null
 }
 
@@ -89,6 +92,12 @@ export function SettingsDrawer({ open, onClose, onSettingsChanged }: SettingsDra
     }
   }
 
+  function handlePrivacyModeChange(privacyMode: UserSettings['privacyMode']) {
+    const updated = { ...settings, privacyMode }
+    setSettings(updated)
+    onSettingsChanged?.(updated)
+  }
+
   async function testServerConnection() {
     setTestingServer(true)
     setServerStatus('idle')
@@ -114,6 +123,12 @@ export function SettingsDrawer({ open, onClose, onSettingsChanged }: SettingsDra
         modelChain: Array.isArray(data?.model_chain)
           ? (data.model_chain as unknown[]).map(String)
           : [],
+        reasoningProvider: typeof data?.reasoning_provider === 'string'
+          ? data.reasoning_provider
+          : null,
+        reasoningModel: typeof data?.reasoning_model === 'string'
+          ? data.reasoning_model
+          : null,
         activeTask: typeof data?.active_task === 'string' ? data.active_task : null,
       })
       message.success('Drishti server is reachable')
@@ -138,13 +153,35 @@ export function SettingsDrawer({ open, onClose, onSettingsChanged }: SettingsDra
           <SafetyCertificateOutlined className="header-icon" />
           <div>
             <div className="title-text">Drishti Settings</div>
-            <div className="subtitle-text">Local server & on-device stack</div>
+            <div className="subtitle-text">Privacy and local server settings</div>
           </div>
         </div>
       }
       width={360}
     >
       <div className="settings-content">
+        <section className="settings-section">
+          <Typography.Text className="section-label">Privacy</Typography.Text>
+          <Typography.Paragraph className="section-hint">
+            Choose how much page text is masked before the assistant receives it.
+          </Typography.Paragraph>
+          <label className="setting-field-label" htmlFor="privacy-setting">Page privacy</label>
+          <Select<UserSettings['privacyMode']>
+            id="privacy-setting"
+            className="settings-select"
+            onChange={handlePrivacyModeChange}
+            options={[
+              { label: 'Strict · mask more page content', value: 'strict' },
+              { label: 'Balanced · standard masking', value: 'balanced' },
+              { label: 'Fast · lighter sanitization', value: 'fast' },
+            ]}
+            popupClassName="settings-dropdown"
+            value={settings.privacyMode}
+          />
+        </section>
+
+        <Divider className="settings-divider" />
+
         <section className="settings-section">
           <Typography.Text className="section-label">Local Drishti Server</Typography.Text>
           <Typography.Paragraph className="section-hint">
@@ -177,6 +214,9 @@ export function SettingsDrawer({ open, onClose, onSettingsChanged }: SettingsDra
               description={health ? (
                 <span>
                   Browser: {health.browserConnected ? 'connected' : 'not connected'}
+                  {health.reasoningProvider
+                    ? ` · last response: ${health.reasoningProvider}${health.reasoningModel ? ` / ${health.reasoningModel}` : ''}`
+                    : ''}
                   {health.modelChain.length > 0 ? ` · models: ${health.modelChain.join(' > ')}` : ''}
                   {health.activeTask ? ' · task running' : ''}
                 </span>

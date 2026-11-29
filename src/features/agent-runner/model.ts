@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { isExtensionReady } from '../../shared/api/chromeExtension'
 import { createId } from '../../shared/lib/createId'
+import { loadSettings, saveSettings } from '../../shared/lib/settingsStorage'
 import type { PrivacyMode } from '../../shared/types/drishti'
 
 /**
- * Drives the closed-loop agent from inside the popup.
+ * Drives the closed-loop agent from inside the Chrome side panel.
  *
  * The engine runs in the reasoning server and broadcasts every real event over
  * a WebSocket. This hook is the only thing that listens: it turns those events
@@ -13,9 +14,8 @@ import type { PrivacyMode } from '../../shared/types/drishti'
  * popup already knows how to render. Nothing here invents progress — if a line
  * appears in the thread, an event produced it.
  *
- * A browser-action popup is torn down the moment it loses focus, so on every
- * mount we reconnect and the server replays what has happened. The task itself
- * never pauses; it lives in the server, not in this window.
+ * The task itself lives in the server, not in this window. Reconnecting lets
+ * the side panel replay what has happened without moving the UI to a new window.
  */
 
 export type ChatMessage = {
@@ -28,9 +28,9 @@ export type AgentEffort = 'fast' | 'balanced' | 'deep'
 export type AgentMode = 'agent' | 'ask'
 
 export const EFFORT_LABELS: Record<AgentEffort, string> = {
-  fast: 'Fast',
+  fast: 'Low',
   balanced: 'Balanced',
-  deep: 'Deep',
+  deep: 'High',
 }
 
 export type ChatHistoryThread = {
@@ -60,6 +60,7 @@ export type MaskingReport = {
   injectionsNeutralized: number
   injections: { kind: string; text: string }[]
   llmInputSample: string
+  nameNer?: { status: string; entities: number; ms?: number | null }
   /** Set when the page could only be read from a screenshot. */
   readBySight?: boolean
   /** Why that capture could or could not be masked. */
@@ -210,6 +211,14 @@ function saveChatHistory(threads: ChatHistoryThread[]) {
   }
 }
 
+export function clearSavedChatHistory() {
+  try {
+    localStorage.removeItem(CHAT_HISTORY_KEY)
+  } catch {
+    /* history is local convenience data */
+  }
+}
+
 function loadPreApprove(apply: (value: boolean) => void) {
   try {
     chrome.storage?.local?.get(PRE_APPROVE_KEY, (bag) => {
@@ -252,6 +261,10 @@ export function useAgentRunner() {
   const [targetPage, setTargetPage] = useState<string | null>(null)
 
   const [localModelStatus, setLocalModelStatus] = useState<string | null>(null)
+  const [reasoningProvider, setReasoningProvider] = useState<string | null>(null)
+  const [reasoningModel, setReasoningModel] = useState<string | null>(null)
+  const [modelChain, setModelChain] = useState<string[]>([])
+  const [modelOnline, setModelOnline] = useState<boolean | null>(null)
   const lastTargetPageRef = useRef<string | null>(null)
   const messagesRef = useRef<ChatMessage[]>([])
   const isRunningRef = useRef(false)
@@ -267,7 +280,64 @@ export function useAgentRunner() {
   useEffect(() => {
     saveChatHistory(history)
   }, [history])
-  
+
+  useEffect(() => {
+    let alive = true
+    void loadSettings().then((settings) => {
+      if (alive) setMode(settings.privacyMode)
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  useEffect(() => {
+    let alive = true
+    const refreshModelStatus = async () => {
+      const controller = new AbortController()
+      const timeout = window.setTimeout(() => controller.abort(), 3000)
+      try {
+        const settings = await loadSettings()
+        const response = await fetch(settings.serverUrl, {
+          cache: 'no-store',
+          signal: controller.signal,
+        })
+        if (!response.ok) throw new Error(`Health check returned ${response.status}`)
+        const result: unknown = await response.json()
+        const health = result && typeof result === 'object'
+          ? result as Record<string, unknown>
+          : {}
+        if (!alive) return
+        setReasoningProvider(
+          typeof health.reasoning_provider === 'string' ? health.reasoning_provider : null,
+        )
+        setReasoningModel(
+          typeof health.reasoning_model === 'string' ? health.reasoning_model : null,
+        )
+        setModelChain(
+          Array.isArray(health.model_chain)
+            ? health.model_chain.filter((item): item is string => typeof item === 'string')
+            : [],
+        )
+        setModelOnline(true)
+      } catch {
+        if (!alive) return
+        setReasoningProvider(null)
+        setReasoningModel(null)
+        setModelChain([])
+        setModelOnline(false)
+      } finally {
+        window.clearTimeout(timeout)
+      }
+    }
+
+    void refreshModelStatus()
+    const interval = window.setInterval(() => void refreshModelStatus(), 30000)
+    return () => {
+      alive = false
+      window.clearInterval(interval)
+    }
+  }, [])
   /**
    * Ask the worker what page it can see, and keep asking.
    *
@@ -321,6 +391,16 @@ export function useAgentRunner() {
     saveEffort(value)
   }, [])
 
+  const setPrivacyMode = useCallback((value: PrivacyMode) => {
+    setMode(value)
+    void saveSettings({ privacyMode: value })
+  }, [])
+
+  const clearHistory = useCallback(() => {
+    setHistory([])
+    clearSavedChatHistory()
+  }, [])
+
   const setAgentMode = useCallback((value: AgentMode) => {
     setAgentModeState(value)
     // Ask mode never needs a standing approval; keep the two controls from
@@ -335,9 +415,9 @@ export function useAgentRunner() {
 
   const socketRef = useRef<WebSocket | null>(null)
   // runAgent is declared before detach, so reach it through a ref.
-  const detachRef = useRef<(() => void) | null>(null)
   const taskIdRef = useRef<string | null>(null)
   const seenRef = useRef<Set<number>>(new Set())
+  const announcedCommandsRef = useRef<Set<string>>(new Set())
   const extensionReady = isExtensionReady()
 
   const push = useCallback((role: ChatMessage['role'], text: string) => {
@@ -417,6 +497,9 @@ export function useAgentRunner() {
     }
     const p = e.payload || {}
     if (e.task_id) taskIdRef.current = e.task_id
+    if (e.type === 'TASK_CREATED' && e.task_id && typeof p.command === 'string') {
+      announcedCommandsRef.current.add(`${e.task_id}\u0000${p.command}`)
+    }
 
     switch (e.type) {
       case 'STATE_CHANGED': {
@@ -445,6 +528,15 @@ export function useAgentRunner() {
           injectionsNeutralized: Number(p.injections_neutralized || 0),
           injections: p.injections || [],
           llmInputSample: String(p.llm_input_sample || ''),
+          nameNer: p.name_ner && typeof p.name_ner === 'object'
+            ? {
+                status: String(p.name_ner.status || 'unknown'),
+                entities: Number(p.name_ner.entities || 0),
+                ms: p.name_ner.ms != null && Number.isFinite(Number(p.name_ner.ms))
+                  ? Number(p.name_ner.ms)
+                  : null,
+              }
+            : undefined,
         })
         // The badge counts everything withheld: values replaced in the text and
         // regions blacked out of the screenshot.
@@ -465,6 +557,7 @@ export function useAgentRunner() {
           injectionsNeutralized: current?.injectionsNeutralized || 0,
           injections: current?.injections || [],
           llmInputSample: current?.llmInputSample || '',
+          nameNer: current?.nameNer,
           readBySight: true,
           maskNote: String(p.mask_note || ''),
         }))
@@ -560,7 +653,13 @@ export function useAgentRunner() {
             const live = !['COMPLETED', 'FAILED', 'CANCELLED'].includes(snap.state ?? '')
             setIsRunning(live)
             if (snap.task_id) taskIdRef.current = snap.task_id
-            if (snap.command) push('user', snap.command)
+            if (snap.command) {
+              const commandKey = `${snap.task_id || ''}\u0000${snap.command}`
+              if (!announcedCommandsRef.current.has(commandKey)) {
+                announcedCommandsRef.current.add(commandKey)
+                push('user', snap.command)
+              }
+            }
             if (snap.state) setStatusText(String(snap.state).toLowerCase())
           }
           // Replay only THIS task. The event bus keeps one ring buffer for the
@@ -653,11 +752,6 @@ export function useAgentRunner() {
       setIsRunning(true)
       setStatusText(agentMode === 'ask' ? 'Reading the page…' : 'Planning…')
       setTask('')
-      // A task started from the popup is a task you cannot watch: the agent
-      // opens a tab, focus moves, Chrome destroys the popup. The task itself
-      // lives in the server, so stepping into a window costs nothing -- it
-      // reconnects, the server replays what has happened, and it stays put.
-      if (!isDetachedNow()) detachRef.current?.()
     }
   }
 
@@ -735,7 +829,6 @@ export function useAgentRunner() {
   }, [])
 
   const isDetached = isDetachedNow()
-  detachRef.current = detach
 
   return {
     error,
@@ -754,6 +847,7 @@ export function useAgentRunner() {
     connected,
     browserLinked,
     history,
+    clearHistory,
     pending,
     preApprove,
     setPreApprove,
@@ -768,11 +862,15 @@ export function useAgentRunner() {
     cancel,
     startNewChat,
     runAgent,
-    setMode,
+    setMode: setPrivacyMode,
     updateTask,
     detach,
     isDetached,
     serverUrl: SERVER_HTTP,
     localModelStatus,
+    reasoningProvider,
+    reasoningModel,
+    modelChain,
+    modelOnline,
   }
 }

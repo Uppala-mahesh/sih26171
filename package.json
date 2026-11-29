@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "server": "node scripts/run-py.mjs -m uvicorn server.main:app --host 127.0.0.1 --port 8787",
-    "build": "tsc -b && vite build",
+    "build": "npm run build:offscreen && tsc -b && vite build",
+    "build:offscreen": "node scripts/build-offscreen-transformers.mjs",
     "test": "vitest run",
     "test:py": "node scripts/run-py.mjs -m pytest server/tests -q",
     "smoke": "node scripts/run-py.mjs -m server.eval.run_smoke",
@@ -37,6 +38,7 @@
     "eslint": "^9.30.1",
     "eslint-plugin-react-hooks": "^5.2.0",
     "eslint-plugin-react-refresh": "^0.4.20",
+    "esbuild": "^0.28.2",
     "globals": "^16.3.0",
     "qrcode": "^1.5.4",
     "typescript": "~5.8.3",

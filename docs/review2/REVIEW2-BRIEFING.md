@@ -3,7 +3,7 @@
 **Project:** Drishti  
 **SIH Problem ID:** SIH26171  
 **Theme/title:** On-device Visual Perception for Light-weight Browser Agents  
-**Repository:** `D:\Parker\Projects\sih\sih26171-v3`  
+**Repository:** Drishti v3 source checkout<br>
 **Commit inspected:** `7a9bfd3` (`demo: add 13-case capability suite and fix address redaction overreach`)  
 **Briefing prepared:** 20 November 2026  
 **Evidence rule:** every important claim below names a file, function, test, command output, or screenshot. Status labels are:
@@ -125,7 +125,7 @@ Drishti’s scope is a **single operator, single Chrome profile, single active t
 
 | # | Feature | Status | Code location | Evidence / user-visible behavior |
 |---|---|---|---|---|
-| 1 | Chrome MV3 extension, popup, service worker, content script | **Verified** | `public/manifest.json`; `src/pages/popup/PopupPage.tsx`; `src/widgets/chat-shell/ChatShell.tsx`; `public/agent-background.js`; `public/agent-content.js` | `src/test/manifestAndIcons.test.ts` (13 tests); built popup screenshot `docs/review2/screenshots/popup-ui.png`; live extension session `sess_3e36048a1a129a8c30f`. |
+| 1 | Chrome MV3 extension, popup, service worker, content script | **Verified** | `public/manifest.json`; `src/pages/popup/PopupPage.tsx`; `src/widgets/chat-shell/ChatShell.tsx`; `public/agent-background.js`; `public/agent-content.js` | `src/test/manifestAndIcons.test.ts` (13 tests); built popup screenshot `docs/review2/screenshots/popup-ui.png`; live session details recorded locally. |
 | 2 | Local orchestration server and WebSocket transport | **Verified** | `server/main.py` (`/health`, `/ws/agent`, `/ws/cockpit`); `server/browser_bridge.py`; `server/runtime.py` | Live `/health` returned `ok:true`, `browser_connected:true`, `model_chain:['gemini']`; demo tasks ran through `ws://127.0.0.1:8787`. |
 | 3 | DOM walk with stable element IDs and stale-element fallback | **Verified** | `public/agent-content.js` (`fnv1a`, `nid`, `cssPath`, `walk`); `server/schemas.py` (`Observation`) | `src/test/hiddenControls.test.ts` (7 tests); `server/tests/test_engine.py` stale-element tests; live navigation/extraction. |
 | 4 | In-page PII redaction (email, phone, card, Aadhaar, PAN, GSTIN, voter ID, driving licence, UPI) | **Verified** | `public/agent-content.js:316` (`redact`); `server/redaction.py` | `server/tests/test_privacy.py`; `server/tests/test_fixtures.py`; live `demo-pii-redaction` PASS on 20 Nov 2026: summary contained `1799`, audit contained `[REDACTED:`, no raw fixture values. |
@@ -362,7 +362,7 @@ Mutation testing is documented: the earlier grep-only G13 let 3/5 deliberate mut
 
 ### Live demo results — full suite (20 Nov 2026)
 
-The server was running on `127.0.0.1:8787`; Chrome was connected with session `sess_3e36048a1a129a8c30f`; model chain `['gemini']`. A single `npm run demo` run finished **13/13 passed**, and `server/eval/last_run.json` holds the full report.
+The server was running on `127.0.0.1:8787`; Chrome was connected and the model chain was `['gemini']`. A single `npm run demo` run finished **13/13 passed**. Its JSON report is generated locally and may be overwritten by later runs.
 
 | Case | Result | Evidence from the run |
 |---|---|---|
@@ -616,7 +616,7 @@ No. It is a technical-controls report and hash-chained audit, not a legal certif
 ### Needs your confirmation before the review
 
 - [ ] **Official SIH problem statement wording/theme.** The repo says SIH 2026 PS 26171, Department of Space/ISRO, “On-device Visual Perception for Light-weight Browser Agents.” Confirm against the official SIH portal/PPT.
-- [ ] **Team/institution details** are not in the repository; replace `[add names]` and `[add institution]` on the deck title slide.
+- [x] **Title slide details** — Vasavi College of Engineering; team Nulu Keshav Vardhan (1602-24-737-146), Uppala Mahesh (1602-24-737-151), Pandugolla Sai Jashwanth Reddy (1602-24-737-164); reviewer Divya Lingineni; date 21-Nov-2026.
 - [ ] **MLA access dates and URLs** — verify each link and the exact publication date before submission.
 - [ ] **Reviewer rubric weights** mentioned in the PDF (e.g., 25% visual understanding, 20% resource use) — treat these as PDF claims unless the official rubric is in hand.
 - [ ] **Any claim of “zero leakage,” “fully local,” “real-time,” or “production-ready”** — do not use these; the evidence does not support them.

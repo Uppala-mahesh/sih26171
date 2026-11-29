@@ -167,6 +167,9 @@ def sanitize_observation(obs: Observation) -> Tuple[Observation, Dict[str, Any]]
         # trail. Carried through here so the compliance report has real
         # numbers to cite instead of just the pattern-match count.
         "pii_verified": dict(obs.pii_verified or {}),
+        # The page-local ONNX NER reports only status/count/duration. Entity
+        # values are never included in the observation or the audit.
+        "name_ner": dict(obs.name_ner or {}),
         "masked_regions": len(obs.sensitive_boxes or []),
         # What each box covers, so "5 regions blacked out" can be checked
         # rather than taken on faith.

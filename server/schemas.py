@@ -132,6 +132,9 @@ class Observation(BaseModel):
     page_state: PageState = Field(default_factory=PageState)
     interactive_elements: List[InteractiveElement] = Field(default_factory=list)
     page_text: str = ""
+    # Metadata from the privacy-preserving local person-NER pass. Never carries
+    # entity text; only status, count, and inference duration cross the bridge.
+    name_ner: Dict[str, Any] = Field(default_factory=dict)
     # "html", or "pdf" when Chrome is showing a plugin document whose words are
     # not in the DOM at all. The loop reads those by fetching the file instead.
     page_kind: str = "html"

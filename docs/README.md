@@ -26,11 +26,15 @@ Improvements not yet started: [../V3-IMPROVEMENTS.md](../V3-IMPROVEMENTS.md)
 ## The one invariant
 
 ```
-RAW PAGE ──▶ LOCAL DETECTION ──▶ LOCAL REDACTION ──▶ SANITIZED ──▶ NETWORK
+RAW PAGE ──▶ LOCAL EXTENSION NER ──▶ LOCAL REDACTION ──▶ SANITIZED ──▶ NETWORK
 ```
 
-The trust boundary is the **page**, not the server. A raw sensitive value is
-never serialised, never captured, and never sent.
+Raw page text may be passed between the content script, service worker, and
+offscreen NER worker for local inference. Raw values are never sent to the
+reasoning server/provider, written to audit events, or persisted. Only
+redacted text and count-only NER metadata may cross the loopback WebSocket.
+
+Current privacy/NER plan: [Privacy and local NER modernization](07-modernization/privacy-and-ner-plan.md).
 
 ## Running it
 
@@ -52,10 +56,10 @@ Put a model key in `.env` (`GEMINI_API_KEY`, `GROQ_API_KEY` or
 ## Verification
 
 ```bash
-npm run gates      # 14/14 anti-pretence gates
-npm test           # 146 JavaScript tests
-npm run test:py    # 244 Python tests
-npm run build      # clean
+npm run gates      # 14/14 passed in this pass
+npm test           # frontend test suite
+npm run test:py    # Python test suite
+npm run build      # clean in this pass
 ```
 
 ## Ground rules this project holds itself to

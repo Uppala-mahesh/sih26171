@@ -22,8 +22,27 @@ describe('extension manifest', () => {
     for (const p of ['tabs', 'scripting', 'storage', 'debugger', 'activeTab']) {
       expect(manifest.permissions).toContain(p)
     }
+    expect(manifest.permissions).toContain('sidePanel')
     expect(manifest.permissions).not.toContain('webNavigation')
     expect(manifest.permissions).not.toContain('notifications')
+    expect(manifest.permissions).not.toContain('microphone')
+  })
+
+  it('loads the microphone grant script as an extension resource, not inline code', () => {
+    const page = fs.readFileSync(path.resolve(__dirname, '../../public/permission.html'), 'utf8')
+    expect(page).toContain('<script src="permission.js" defer></script>')
+    expect(page).not.toMatch(/<script>\s*[\s\S]*?<\/script>/i)
+    expect(fs.existsSync(path.resolve(__dirname, '../../public/permission.js'))).toBe(true)
+  })
+
+  it('ships no unresolved bare ONNX WebGPU import in the local runtime bundle', () => {
+    const runtime = fs.readFileSync(path.resolve(__dirname, '../../public/transformers/transformers.web.min.js'), 'utf8')
+    expect(runtime).not.toContain('onnxruntime-web/webgpu')
+  })
+
+  it('opens the assistant from the toolbar in Chrome’s side panel', () => {
+    expect(manifest.side_panel.default_path).toBe('index.html')
+    expect(manifest.action.default_popup).toBeUndefined()
   })
 
   it('points at the service worker that holds the WebSocket', () => {
@@ -79,6 +98,11 @@ describe('service worker keepalive contract', () => {
     expect(m).toBeTruthy()
     expect(Number(m![1])).toBeLessThan(30000)
     expect(Number(m![1])).toBeGreaterThanOrEqual(10000)
+  })
+
+  it('opens the configured side panel from the extension action', () => {
+    expect(bg).toContain('chrome.action.onClicked.addListener')
+    expect(bg).toContain('chrome.sidePanel.open({ windowId: tab.windowId })')
   })
 
   it('reconnects with a bounded backoff', () => {

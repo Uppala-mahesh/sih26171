@@ -11,10 +11,16 @@ node_modules
 dist
 dist/transformers/transformers.web.min.js
 dist-ssr
+# The unpacked extension distribution is versioned. Keep the vendor bundle out.
+!dist/
+!dist/**
+dist/transformers/transformers.web.min.js
 *.local
 __pycache__
 *.pyc
 .env
+.env.*
+!.env.example
 
 # Editor directories and files
 .vscode/*
@@ -37,10 +43,11 @@ msg.txt
 
 # test caches
 .pytest_cache/
-__pycache__/
+server/eval/last_run.json
 
 # local Python environment
 .venv/
+.venv-*/
 
 # Deepwork session state
 .slim/deepwork/

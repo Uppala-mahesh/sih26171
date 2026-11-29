@@ -22,6 +22,7 @@ export function PopupPage() {
       masking={agent.masking}
       blocked={agent.blocked}
       history={agent.history}
+      onClearHistory={agent.clearHistory}
       pending={agent.pending}
       preApprove={agent.preApprove}
       onPreApproveChange={agent.setPreApprove}
@@ -39,6 +40,10 @@ export function PopupPage() {
       onSubmit={agent.runAgent}
       onTaskChange={agent.updateTask}
       localModelStatus={agent.localModelStatus}
+      reasoningProvider={agent.reasoningProvider}
+      reasoningModel={agent.reasoningModel}
+      modelChain={agent.modelChain}
+      modelOnline={agent.modelOnline}
     />
   )
 }

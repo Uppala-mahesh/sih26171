@@ -9,7 +9,8 @@ import {
   PlusOutlined,
   SettingOutlined,
 } from '@ant-design/icons'
-import { Button, Input, Select, Tooltip, Typography } from 'antd'
+import { Button, Input, Modal, Select, Tooltip, Typography } from 'antd'
+import { privacyModes } from '../../entities/mode/model'
 import type {
   AgentEffort,
   AgentMode,
@@ -18,8 +19,6 @@ import type {
   MaskingReport,
   PendingConfirmation,
 } from '../../features/agent-runner/model'
-import { EFFORT_LABELS } from '../../features/agent-runner/model'
-import { privacyModes } from '../../entities/mode/model'
 import type { PrivacyMode } from '../../shared/types/drishti'
 import { openMicrophonePermissionTab, useSpeechToText } from '../../shared/lib/useSpeechToText'
 import { SettingsDrawer } from '../settings/SettingsDrawer'
@@ -28,9 +27,10 @@ import './ChatShell.css'
 /* Renders operator-facing text with every [REDACTED:*] token as a censor
    bar: true black ink with a tiny mono label. What the model never saw, the
    operator sees redacted too -- the report stream and its own summary agree. */
-const REDACTED_TOKEN = /\[REDACTED:[A-Za-z0-9_]+\]/g
+const REDACTED_TOKEN = /(\[REDACTED:[A-Za-z0-9_]+\])/g
 
 type BrowserTab = { id?: number; url?: string; title?: string }
+type LocalRedactionMapping = { type: string; value: string; placeholder: string }
 type TabsApi = {
   query: (
     info: { active: boolean; currentWindow: boolean },
@@ -39,7 +39,11 @@ type TabsApi = {
   sendMessage: (
     tabId: number,
     message: { type: string },
-    callback: (reply?: { text?: string }) => void,
+    callback: (reply?: {
+      text?: string
+      ok?: boolean
+      mappings?: LocalRedactionMapping[]
+    }) => void,
   ) => void
 }
 
@@ -84,6 +88,7 @@ type ChatShellProps = {
   masking?: MaskingReport | null
   blocked?: string[]
   history?: ChatHistoryThread[]
+  onClearHistory?: () => void
   pending?: PendingConfirmation | null
   preApprove?: boolean
   onPreApproveChange?: (value: boolean) => void
@@ -101,6 +106,10 @@ type ChatShellProps = {
   onSubmit: (event: FormEvent<HTMLFormElement>) => void
   onTaskChange: (task: string) => void
   localModelStatus?: string | null
+  reasoningProvider?: string | null
+  reasoningModel?: string | null
+  modelChain?: string[]
+  modelOnline?: boolean | null
 }
 
 export function ChatShell({
@@ -120,6 +129,7 @@ export function ChatShell({
   masking,
   blocked = [],
   history = [],
+  onClearHistory,
   pending,
   preApprove = false,
   onPreApproveChange,
@@ -137,6 +147,10 @@ export function ChatShell({
   onSubmit,
   onTaskChange,
   localModelStatus,
+  reasoningProvider,
+  reasoningModel,
+  modelChain = [],
+  modelOnline = null,
 }: ChatShellProps) {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [shieldOpen, setShieldOpen] = useState(false)
@@ -144,7 +158,11 @@ export function ChatShell({
   const [voiceError, setVoiceError] = useState<string | null>(null)
   const [contextOpen, setContextOpen] = useState(false)
   const [contextNote, setContextNote] = useState('')
+  const [localRedactionMap, setLocalRedactionMap] = useState<LocalRedactionMapping[] | null>(null)
+  const [localRedactionMapStatus, setLocalRedactionMapStatus] = useState('')
   const contextRef = useRef<HTMLDivElement | null>(null)
+  const taskRef = useRef(task)
+  taskRef.current = task
 
   // ---- Speech-to-Text ---------------------------------------------------
   // The hook handles Hindi, Hinglish, and English in a single pass.
@@ -156,8 +174,9 @@ export function ChatShell({
     },
     onFinal: (text) => {
       // Append final transcript to existing task (with a space separator).
+      const currentTask = taskRef.current
       onTaskChange(
-        (task.trim() ? task.trim() + ' ' : '') + text
+        (currentTask.trim() ? currentTask.trim() + ' ' : '') + text
       )
     },
     onError: (msg) => {
@@ -201,12 +220,72 @@ export function ChatShell({
     onSubmit(event)
   }
 
-  const modeOptions = privacyModes.map((privacyMode) => ({
-    label: privacyMode.title,
-    value: privacyMode.id,
-  }))
-  const hasDetails = Boolean(masking || blocked.length > 0 || maskedScreenshot)
+  const hasDetails = Boolean(masking || blocked.length > 0 || maskedScreenshot || localRedactionMap)
   const historyCount = history.length
+  const modelLabel = modelOnline === null
+    ? 'Checking'
+    : !modelOnline
+      ? 'Not connected'
+      : (reasoningProvider || 'Waiting for first response').toUpperCase()
+  const modelDescription = modelOnline
+    ? `Last successful provider: ${reasoningProvider || 'no model call recorded yet'}. Configured chain: ${
+        modelChain.length > 0 ? modelChain.join(' → ') : 'not reported'
+      }.`
+    : 'The local health endpoint is unavailable; the active reasoning provider could not be verified.'
+
+  const revealLocalRedactionMap = () => {
+    const tabs = tabsApi()
+    if (!tabs) {
+      setLocalRedactionMapStatus('Open Drishti in Chrome to inspect local redactions.')
+      return
+    }
+    setLocalRedactionMap(null)
+    setLocalRedactionMapStatus('Reading the active page’s in-memory redactions…')
+    try {
+      tabs.query({ active: true, currentWindow: true }, (found) => {
+        if (chrome.runtime?.lastError) {
+          setLocalRedactionMapStatus('Could not read the active tab.')
+          return
+        }
+        const tabId = found?.[0]?.id
+        if (tabId === undefined) {
+          setLocalRedactionMapStatus('Open a normal web page to inspect its redactions.')
+          return
+        }
+        tabs.sendMessage(tabId, { type: 'AGENT_LOCAL_REDACTION_MAP' }, (reply) => {
+          if (chrome.runtime?.lastError || !reply?.ok) {
+            setLocalRedactionMapStatus('Reload the active page, then scan it to view local redactions.')
+            return
+          }
+          const mappings = Array.isArray(reply.mappings)
+            ? reply.mappings.filter((item) =>
+                typeof item.type === 'string'
+                && typeof item.value === 'string'
+                && typeof item.placeholder === 'string')
+            : []
+          setLocalRedactionMap(mappings)
+          setLocalRedactionMapStatus(
+            mappings.length > 0
+              ? `${mappings.length} redacted value${mappings.length === 1 ? '' : 's'} held in this tab’s memory.`
+              : 'No redaction values are currently held by this tab.',
+          )
+        })
+      })
+    } catch {
+      setLocalRedactionMapStatus('Redaction details are available inside the Chrome extension.')
+    }
+  }
+
+  const confirmClearHistory = () => {
+    Modal.confirm({
+      title: 'Clear saved conversation history?',
+      content: 'This removes Drishti’s saved chats from this browser. The current conversation stays open, and Chrome browsing history is not changed.',
+      okText: 'Clear saved history',
+      okButtonProps: { danger: true },
+      cancelText: 'Keep history',
+      onOk: () => onClearHistory?.(),
+    })
+  }
 
   function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key !== 'Enter' || event.shiftKey) {
@@ -340,6 +419,22 @@ export function ChatShell({
                   ? 'Read-only page assistant'
                   : 'Private page assistant'}
             </Typography.Text>
+            <span
+              className={`model-pill${modelOnline ? ' active' : ''}`}
+              title={modelDescription}
+            >
+              Reasoning · {modelLabel}
+            </span>
+            {reasoningModel && (
+              <span className="model-pill" title="Model used for the most recent successful response">
+                Model · {reasoningModel}
+              </span>
+            )}
+            {modelChain.length > 0 && (
+              <span className="model-pill" title="Configured provider fallback order">
+                Chain · {modelChain.join(' > ')}
+              </span>
+            )}
             {localModelStatus && (
               <span className="nano-pill">Nano: {localModelStatus}</span>
             )}
@@ -351,9 +446,9 @@ export function ChatShell({
             size="small"
             type="text"
             onClick={onDetach}
-            title="Chrome closes this popup whenever the agent opens a tab. Open it as its own window and it stays put."
+            title="Open a separate Drishti window instead of using the side panel."
           >
-            Keep open
+            Pop out
           </Button>
         )}
       </section>
@@ -381,27 +476,6 @@ export function ChatShell({
             Ask
           </button>
         </div>
-        <div className="effort-switch" role="group" aria-label="Reasoning effort">
-          <span className="effort-label">Power</span>
-          {(['fast', 'balanced', 'deep'] as AgentEffort[]).map((level) => (
-            <button
-              type="button"
-              key={level}
-              aria-pressed={effort === level}
-              className={effort === level ? 'active' : ''}
-              onClick={() => onEffortChange(level)}
-              title={
-                level === 'fast'
-                  ? 'Short run, no vision calls. Cheapest and quickest.'
-                  : level === 'deep'
-                    ? 'Longer run and more visual checks. Slowest, most thorough.'
-                    : 'Balanced loop with periodic redacted screenshots.'
-              }
-            >
-              {EFFORT_LABELS[level]}
-            </button>
-          ))}
-        </div>
       </div>
 
       {error && (
@@ -416,9 +490,26 @@ export function ChatShell({
       <SettingsDrawer
         onClose={() => setSettingsOpen(false)}
         open={settingsOpen}
+        onSettingsChanged={(settings) => {
+          onModeChange(settings.privacyMode)
+        }}
       />
 
-      <nav className="panel-tabs" aria-label="Drishti views">
+      <nav
+        className="panel-tabs"
+        aria-label="Drishti views"
+        onWheel={(event) => {
+          const rail = event.currentTarget
+          if (rail.scrollWidth <= rail.clientWidth) return
+          const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY)
+            ? event.deltaX
+            : event.deltaY
+          if (delta) {
+            rail.scrollLeft += delta
+            event.preventDefault()
+          }
+        }}
+      >
         <button
           type="button"
           className={activePanel === 'chat' ? 'active' : ''}
@@ -618,8 +709,21 @@ export function ChatShell({
                   {masking.readBySight && (
                     <span className="shield-chip danger">read from a screenshot</span>
                   )}
+                  {masking.nameNer && (
+                    <span className={`shield-chip${masking.nameNer.status === 'unavailable' ? ' danger' : ' quiet'}`}>
+                      {masking.nameNer.status === 'ready'
+                        ? `local name NER · ${masking.nameNer.entities} entities${masking.nameNer.ms == null ? '' : ` · ${masking.nameNer.ms} ms`}`
+                        : masking.nameNer.status === 'skipped-fast-mode'
+                          ? 'name NER skipped · fast mode'
+                          : 'name NER unavailable · pattern fallback'}
+                    </span>
+                  )}
                   {masking.piiTotal === 0 && masking.maskedRegions === 0 && !masking.readBySight && (
-                    <span className="shield-chip quiet">nothing sensitive on this page</span>
+                    <span className="shield-chip quiet">
+                      {masking.nameNer?.status === 'unavailable'
+                        ? 'pattern scan found no matches'
+                        : 'nothing sensitive found'}
+                    </span>
                   )}
                 </div>
               )}
@@ -665,6 +769,62 @@ export function ChatShell({
             </section>
           )}
 
+          <section className="stored-data-panel" aria-label="Information stored by Drishti">
+            <h2>Stored by Drishti</h2>
+            <ul>
+              <li>
+                <strong>Saved conversations · {history.length}/20.</strong>
+                {' '}Archived chats can include your prompts, replies, and the page URL.
+                Clear them from the History tab.
+              </li>
+              <li>
+                <strong>Preferences.</strong>
+                {' '}Power and approval choices use local extension storage; server,
+                privacy and language settings use Chrome sync when available.
+              </li>
+              <li>
+                <strong>Session token.</strong>
+                {' '}A local connection token is stored by the extension and is never shown here.
+              </li>
+              <li>
+                <strong>Redaction values.</strong>
+                {' '}The active page keeps them in memory from its latest scan until the next scan
+                or page close; the map is not saved or sent to the model.
+              </li>
+            </ul>
+          </section>
+
+          <section className="redaction-map-panel" aria-label="Local redaction mapping">
+            <h2>What was redacted</h2>
+            <p>
+              Reveal the active page’s local-only mapping to see which value became which
+              placeholder. Values stay in this browser tab and disappear from this view when hidden.
+            </p>
+            <div className="redaction-map-actions">
+              {localRedactionMap === null ? (
+                <Button onClick={revealLocalRedactionMap}>Reveal local values</Button>
+              ) : (
+                <>
+                  <Button onClick={() => setLocalRedactionMap(null)}>Hide values</Button>
+                  <Button onClick={revealLocalRedactionMap}>Refresh</Button>
+                </>
+              )}
+            </div>
+            {localRedactionMapStatus && (
+              <p className="redaction-map-status" role="status">{localRedactionMapStatus}</p>
+            )}
+            {localRedactionMap && localRedactionMap.length > 0 && (
+              <div className="redaction-map-list">
+                {localRedactionMap.map((item, index) => (
+                  <div className="redaction-map-row" key={`${item.type}-${item.placeholder}-${index}`}>
+                    <span className="original-value">{item.value}</span>
+                    <code>{item.placeholder}</code>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
           {maskedScreenshot && (
             <section className="masked-proof-dock" aria-label="Masked snapshot proof">
               <div className="masked-proof-card" role="region" aria-label="Masked Snapshot Proof">
@@ -687,6 +847,12 @@ export function ChatShell({
 
       {activePanel === 'history' && (
         <section className="history-panel" aria-label="Chat history">
+          <div className="history-toolbar">
+            <span>{history.length} saved conversation{history.length === 1 ? '' : 's'} · this does not change Chrome history</span>
+            <Button disabled={history.length === 0} onClick={confirmClearHistory} danger>
+              Clear history
+            </Button>
+          </div>
           {history.length === 0 ? (
             <div className="details-empty">
               Previous chats will appear here when you open a new page or start a new chat.
@@ -845,20 +1011,56 @@ export function ChatShell({
               type="text"
             />
           </div>
-          <div className="privacy-control">
-            <span className="privacy-mark" title="Privacy mode: how aggressively page text is masked before it leaves the browser">
-              <LockOutlined />
-            </span>
-            <Select
-              aria-label="Privacy mode"
-              className="mode-select"
-              onChange={onModeChange}
-              options={modeOptions}
-              popupClassName="mode-dropdown"
-              title="How aggressively page text is masked before it leaves the browser"
-              value={mode}
+          <div className="composer-preferences">
+            <div className="privacy-control" title="Privacy controls how page context is sanitized before sending.">
+              <LockOutlined className="privacy-mark" />
+              <span className="power-label">Privacy</span>
+              <div className="privacy-mode-switch" role="radiogroup" aria-label="Privacy level">
+                {privacyModes.map(({ id, title }) => (
+                  <button
+                    aria-checked={mode === id}
+                    className={mode === id ? 'active' : ''}
+                    key={id}
+                    onClick={() => onModeChange(id)}
+                    role="radio"
+                    title={`${title} page masking`}
+                    type="button"
+                  >
+                    {title}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="power-control" title="Power changes agent run limits and visual-check frequency, not the connected provider.">
+            <span className="power-label">Power</span>
+            <Select<AgentEffort>
+              aria-label="Power level"
+              className="effort-select"
+              onChange={onEffortChange}
+              options={[
+                { label: 'Low', value: 'fast' },
+                { label: 'Max', value: 'balanced' },
+                { label: 'Extra high', value: 'deep' },
+              ]}
+              optionRender={(option) => {
+                const usage = option.value === 'fast'
+                  ? 'Quick runs · fewer visual checks'
+                  : option.value === 'deep'
+                    ? 'Highest supported · extra visual checks'
+                  : 'Configured maximum · periodic visual checks'
+                return (
+                  <div>
+                    <strong>{option.label}</strong>
+                    <small style={{ display: 'block', opacity: 0.72 }}>{usage}</small>
+                  </div>
+                )
+              }}
+              popupClassName="effort-dropdown"
+              popupMatchSelectWidth={false}
+              value={effort}
               variant="borderless"
             />
+            </div>
           </div>
           {isRunning ? (
             <Button className="stop-button" size="small" danger onClick={onCancel} aria-label="Stop the task">

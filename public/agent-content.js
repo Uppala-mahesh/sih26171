@@ -12,12 +12,22 @@
  * roles and generic signals -- never on a hostname.
  */
 
+// Chrome can load this script from the manifest and the service worker can
+// inject it again when a message reply is missed. Keep declarations private
+// to this function scope and register only one set of listeners per build.
+;(function agentContentEntry() {
+const AGENT_CONTENT_INSTALL_KEY = '__drishti_agent_content_build__'
+const AGENT_BUILD = 'b30-custom-commerce-controls'
+const previousInstallation = globalThis[AGENT_CONTENT_INSTALL_KEY]
+if (previousInstallation && previousInstallation.build === AGENT_BUILD) return
+if (previousInstallation && typeof previousInstallation.dispose === 'function') {
+  previousInstallation.dispose()
+}
+
 // Bumped whenever the perception or execution behaviour changes. The server
 // compares this against the file on disk and says so loudly when Chrome is
 // still running an older copy -- a stale content script looks exactly like a
 // broken agent, and that is a miserable thing to debug.
-const AGENT_BUILD = 'b25-paste-probe-uses-textcontent'
-
 const AGENT_EID = 'agentEid'
 const AGENT_NID = 'agentNid'
 const MAX_ELEMENTS = 300
@@ -142,18 +152,28 @@ const STRICTER_PATTERNS = [
 // NAME match containing any of them is left alone even at `strict`.
 const UI_VOCABULARY = new Set((
   'search find filter query results send sent sending type typing message messages chat chats ' +
-  'new open close back next previous menu settings profile status home inbox outbox drafts ' +
+  'new open close back next previous menu settings profile information status home inbox outbox drafts ' +
   'archived starred snoozed spam trash compose reply forward delete remove mute pin unpin ' +
   'read unread online offline today yesterday voice video call attach attachment emoji sticker ' +
   'gif document photo camera group community channel channels update updates contact contacts ' +
   'start stop cancel confirm submit save edit add more options info help account sign login ' +
   'logout download upload share copy link view show hide select all none page tab window ' +
-  'button textbox list item row cell dialog input label placeholder google ' +
+  'button textbox list item row cell dialog input label placeholder google dashboard coding code goals ' +
+  'approaches courses assessments assessment quiz quizzes attendance support practice student ' +
+  'department gender institute college personal details security manage learn compete username usernames ' +
+  'linkedin codechef leetcode hackerrank github profile ' +
+  'cart basket bag shop shopping buy purchase checkout product products brand brands ' +
+  'delivery rating ratings review reviews offer offers stock quantity price prices ' +
   'gmail whatsapp' // g2-exempt: redaction vocabulary keeps product names readable
 ).split(' '))
 
+const UI_COMMERCE_ACTION = /^(?:(?:add|remove|view|go|continue|proceed)\s+(?:to\s+)?(?:your\s+|the\s+)?(?:cart|basket|bag)|buy\s+now|checkout|track\s+order)$/i
+const COMMERCE_ACTION_LABEL = /^(?:add\s+to\s+(?:(?:your|the)\s+)?(?:cart|basket|bag)|(?:go|view|proceed)\s+to\s+(?:(?:your|the)\s+)?(?:cart|basket|bag)|buy\s+now|continue\s+to\s+checkout)(?:\b|\s|:)/i
+
 function looksLikeUiChrome(match) {
-  const tokens = String(match).toLowerCase().split(/[^a-z]+/).filter(Boolean)
+  const label = String(match).replace(/\s+/g, ' ').trim()
+  if (UI_COMMERCE_ACTION.test(label)) return true
+  const tokens = label.toLowerCase().split(/[^a-z]+/).filter(Boolean)
   if (!tokens.length) return true
   return tokens.some((t) => UI_VOCABULARY.has(t))
 }
@@ -162,6 +182,33 @@ function looksLikeUiChrome(match) {
 // task impossible without protecting anything they have not already said.
 let keepTerms = []
 let privacyMode = 'balanced'
+let localPersonEntities = []
+let localNerStatus = 'not-run'
+let localNerMs = null
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function localPersonRegex(name) {
+  const words = String(name).trim().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return null
+  const body = words.map(escapeRegExp).join('\\s+')
+  try {
+    return new RegExp('(^|[^\\p{L}\\p{N}])(' + body + ')(?=$|[^\\p{L}\\p{N}])', 'giu')
+  } catch {
+    return new RegExp('(^|[^A-Za-z0-9])(' + body + ')(?=$|[^A-Za-z0-9])', 'gi')
+  }
+}
+
+function hasLocalPersonName(text) {
+  return localPersonEntities.some((name) => {
+    const regex = localPersonRegex(name)
+    if (!regex) return false
+    regex.lastIndex = 0
+    return regex.test(String(text || ''))
+  })
+}
 
 function isKept(text) {
   const low = String(text).toLowerCase()
@@ -184,9 +231,11 @@ let redactionCounts = {}
 // quietly invites them to distrust the whole panel. What matters is how many
 // SECRETS were hidden, with the number of places as supporting detail.
 //
-// These sets hold matched values so they can be counted. They are never
-// serialised, never sent, and never leave this page -- only their sizes are.
+// Matched values stay in this page's memory for the current observation. The
+// extension panel can request a local-only preview; observations send counts
+// and placeholders, never this reverse map.
 let redactedValues = {}
+let redactionOriginalValues = {}
 let redactionOccurrences = {}
 // DISTINCT values, per kind, that also passed a real checksum -- see
 // luhnValid/verhoeffValid above.
@@ -297,6 +346,8 @@ function noteRedaction(type, match) {
   redactionCounts[type] = redactedValues[type].size
   if (isNew) {
     redactionIndex[type].set(key, redactionIndex[type].size + 1)
+    if (!redactionOriginalValues[type]) redactionOriginalValues[type] = new Map()
+    redactionOriginalValues[type].set(key, String(match))
     let verified = false
     if (type === 'CARD') verified = luhnValid(match)
     else if (type === 'AADHAAR') verified = verhoeffValid(match)
@@ -330,6 +381,17 @@ function redact(text) {
       return surrogate(p.type, match)
     })
   }
+  // Run NER entity replacement after the whole-name regex. That lets the
+  // stronger contextual rule replace a full name as one token when both
+  // detectors recognize it, while NER still catches names outside that shape.
+  for (const name of localPersonEntities) {
+    const regex = localPersonRegex(name)
+    if (!regex) continue
+    regex.lastIndex = 0
+    out = out.replace(regex, (whole, prefix, value) => (
+      isKept(value) ? whole : prefix + surrogate('NAME', value)
+    ))
+  }
   return out
 }
 
@@ -359,11 +421,13 @@ function kindsIn(text) {
     if (p.type === 'NAME' && nameMatchesAreUiChrome(text, p.regex)) continue
     if (!isKept(text)) out.push(p.type)
   }
+  if (hasLocalPersonName(text) && !isKept(text) && out.indexOf('NAME') === -1) out.push('NAME')
   return out
 }
 
 function hasPii(text) {
   if (!text) return false
+  if (hasLocalPersonName(text) && !isKept(text)) return true
   const all = PII_PATTERNS.concat(activeExtraPatterns())
   return all.some((p) => {
     p.regex.lastIndex = 0
@@ -488,6 +552,10 @@ function isVisible(el, rect, style) {
   if (style.display === 'none' || style.visibility === 'hidden') return false
   if (Number(style.opacity) === 0) return false
   return true
+}
+
+function isCommerceActionLabel(text) {
+  return COMMERCE_ACTION_LABEL.test(String(text || '').replace(/\s+/g, ' ').trim())
 }
 
 /*
@@ -716,6 +784,87 @@ function isStillBootstrapping(elementCount) {
 // ---------------------------------------------------------------------------
 // THE WALKER
 // ---------------------------------------------------------------------------
+let liveMaskTargets = []
+
+function syncLiveMasks() {
+  for (const entry of liveMaskTargets) {
+    if (!entry.target.isConnected) {
+      entry.mask.remove()
+      continue
+    }
+    const rect = entry.target.getBoundingClientRect()
+    const visible = rect.width > 0 && rect.height > 0
+      && rect.bottom > 0 && rect.right > 0
+      && rect.top < window.innerHeight && rect.left < window.innerWidth
+    entry.mask.style.display = visible ? 'flex' : 'none'
+    if (!visible) continue
+    entry.mask.style.left = Math.round(rect.left) + 'px'
+    entry.mask.style.top = Math.round(rect.top) + 'px'
+    entry.mask.style.width = Math.round(rect.width) + 'px'
+    entry.mask.style.height = Math.round(rect.height) + 'px'
+  }
+  liveMaskTargets = liveMaskTargets.filter((entry) => entry.target.isConnected)
+}
+
+document.addEventListener('scroll', syncLiveMasks, true)
+window.addEventListener('scroll', syncLiveMasks, { passive: true })
+window.addEventListener('resize', syncLiveMasks)
+
+function collectNameNerText() {
+  const parts = [document.body ? (document.body.innerText || '') : '']
+  const fields = Array.from(document.querySelectorAll('input, textarea, [contenteditable="true"]'))
+    .slice(0, 120)
+  for (const field of fields) {
+    if (isProtectedField(field)) continue
+    const value = field.isContentEditable ? field.innerText : field.value
+    if (value && String(value).trim()) parts.push(String(value).slice(0, 240))
+  }
+  return parts.join('\n').slice(0, 12000)
+}
+
+function scanPageNamesLocally(text) {
+  return new Promise((resolve) => {
+    if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.sendMessage) {
+      resolve({ ok: false, entities: [], error: 'extension runtime unavailable' })
+      return
+    }
+    try {
+      chrome.runtime.sendMessage({ type: 'AGENT_NER_SCAN', text }, (result) => {
+        if (chrome.runtime.lastError) {
+          resolve({ ok: false, entities: [], error: chrome.runtime.lastError.message })
+          return
+        }
+        resolve(result || { ok: false, entities: [], error: 'no NER response' })
+      })
+    } catch (error) {
+      resolve({ ok: false, entities: [], error: String(error) })
+    }
+  })
+}
+
+async function prepareLocalNameEntities() {
+  localPersonEntities = []
+  localNerMs = null
+  if (privacyMode === 'fast') {
+    localNerStatus = 'skipped-fast-mode'
+    return
+  }
+  const input = collectNameNerText()
+  const started = performance.now()
+  const result = await scanPageNamesLocally(input)
+  localNerMs = Number.isFinite(result.ms) ? result.ms : Math.round(performance.now() - started)
+  if (!result.ok) {
+    localNerStatus = 'unavailable'
+    return
+  }
+  localPersonEntities = Array.from(new Set((result.entities || [])
+    .map((entity) => String(entity && entity.text || '').replace(/\s+/g, ' ').trim())
+    .filter((name) => name.length > 1 && name.length <= 80
+      && !looksLikeUiChrome(name)
+      && !isKept(name))))
+  localNerStatus = 'ready'
+}
+
 const INTERACTIVE_SELECTOR = [
   'a[href]',
   'button',
@@ -735,15 +884,60 @@ const KEEP_ROLES = [
   'listitem', 'row', 'gridcell', 'treeitem', 'dialog', 'alertdialog',
 ]
 
+function hasClickableAncestor(el) {
+  let parent = el.parentElement
+  while (parent && parent !== document.body && parent !== document.documentElement) {
+    const tag = parent.tagName.toLowerCase()
+    const role = (parent.getAttribute('role') || '').toLowerCase()
+    if (['a', 'button', 'input', 'textarea', 'select', 'summary'].indexOf(tag) !== -1
+      || KEEP_ROLES.indexOf(role) !== -1
+      || parent.hasAttribute('onclick')
+      || typeof parent.onclick === 'function'
+      || parent.tabIndex >= 0) return true
+    try {
+      if (window.getComputedStyle(parent).cursor === 'pointer') return true
+    } catch (_) { /* detached/custom elements can fail style lookup */ }
+    parent = parent.parentElement
+  }
+  return false
+}
+
+function customInteractiveCandidates() {
+  const candidates = []
+  const all = document.querySelectorAll('div,span,section,li,[role],[tabindex],[onclick]')
+  for (const el of all) {
+    const tag = el.tagName.toLowerCase()
+    if (['a', 'button', 'input', 'textarea', 'select', 'summary'].indexOf(tag) !== -1) continue
+    let rect, style
+    try {
+      rect = el.getBoundingClientRect()
+      style = window.getComputedStyle(el)
+    } catch (_) { continue }
+    if (!isVisible(el, rect, style)) continue
+    const name = accessibleName(el)
+    const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()
+    const commerceAction = isCommerceActionLabel(name) || isCommerceActionLabel(text)
+    const hasHandler = el.hasAttribute('onclick') || typeof el.onclick === 'function'
+      || el.tabIndex >= 0 || style.cursor === 'pointer'
+    if (!commerceAction && !hasHandler) continue
+    if (hasClickableAncestor(el)) continue
+    candidates.push(el)
+  }
+  return candidates
+}
+
 function walk() {
   redactionCounts = {}
   redactedValues = {}
+  redactionOriginalValues = {}
   redactionOccurrences = {}
   redactionVerified = {}
   redactionIndex = {}
   const started = performance.now()
   const errors = []
   const sensitiveBoxes = []
+  const sensitiveTargets = []
+  liveMaskTargets = []
   // What each mask is for. Kinds, never values.
   const maskedRegions = []
   const dpr = window.devicePixelRatio || 1
@@ -755,7 +949,10 @@ function walk() {
 
   let raw = []
   try {
-    raw = Array.from(document.querySelectorAll(INTERACTIVE_SELECTOR))
+    raw = Array.from(new Set([
+      ...document.querySelectorAll(INTERACTIVE_SELECTOR),
+      ...customInteractiveCandidates(),
+    ]))
   } catch (e) {
     errors.push('selector: ' + e.message)
   }
@@ -813,14 +1010,23 @@ function walk() {
     const rect = entry.rect
     const style = entry.style
 
-    const role = roleOf(el)
+    const domRole = roleOf(el)
     const tag = el.tagName.toLowerCase()
     const editable = isEditable(el)
     const isNative = ['a', 'button', 'input', 'textarea', 'select', 'summary'].indexOf(tag) !== -1
-    if (!isNative && !editable && KEEP_ROLES.indexOf(role) === -1) continue
-
     const rawName = accessibleName(el)
     const rawText = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()
+    const commerceAction = isCommerceActionLabel(rawName) || isCommerceActionLabel(rawText)
+    const styleClickable = style && style.cursor === 'pointer'
+    const hasHandler = el.hasAttribute('onclick') || typeof el.onclick === 'function'
+      || el.tabIndex >= 0 || styleClickable
+    const customClickable = !isNative && !editable
+      && KEEP_ROLES.indexOf(domRole) === -1 && (commerceAction || hasHandler)
+    if (!isNative && !editable && KEEP_ROLES.indexOf(domRole) === -1 && !customClickable) continue
+    // Custom React controls frequently use a plain div/span with a click
+    // handler and no ARIA role. Give those grounded targets a button role so
+    // the reasoner can act on the eid rather than declaring the control absent.
+    const role = customClickable ? 'button' : domRole
 
     // Never let a protected field's value out of the page.
     const protectedField = isProtectedField(el)
@@ -881,6 +1087,7 @@ function walk() {
         Math.round(rect.left), Math.round(rect.top),
         Math.round(rect.width), Math.round(rect.height),
       ])
+      sensitiveTargets.push(el)
       if (rawFieldValue && hasPii(rawFieldValue)) {
         maskedRegions.push({
           kind: kindsIn(rawFieldValue).join('+') || 'PII',
@@ -952,6 +1159,7 @@ function walk() {
         Math.round(r.left), Math.round(r.top),
         Math.round(r.width), Math.round(r.height),
       ])
+      sensitiveTargets.push(b)
       // Say what this box covers -- the KIND only, never the value. A count
       // with nothing behind it cannot be checked; "PHONE at 1519,297" can.
       maskedRegions.push({
@@ -997,12 +1205,15 @@ function walk() {
   try {
     document.querySelectorAll('.agent-live-mask').forEach((el) => el.remove())
     if (sensitiveBoxes.length > 0 && document.body) {
-      for (const b of sensitiveBoxes) {
+      liveMaskTargets = []
+      for (let i = 0; i < sensitiveBoxes.length; i += 1) {
+        const b = sensitiveBoxes[i]
+        const target = sensitiveTargets[i]
         const div = document.createElement('div')
         div.className = 'agent-live-mask'
-        div.style.position = 'absolute'
-        div.style.left = (b[0] + window.scrollX) + 'px'
-        div.style.top = (b[1] + window.scrollY) + 'px'
+        div.style.position = 'fixed'
+        div.style.left = b[0] + 'px'
+        div.style.top = b[1] + 'px'
         div.style.width = b[2] + 'px'
         div.style.height = b[3] + 'px'
         div.style.backgroundColor = '#111827'
@@ -1019,7 +1230,9 @@ function walk() {
           div.innerText = 'REDACTED'
         }
         document.body.appendChild(div)
+        if (target) liveMaskTargets.push({ target, mask: div })
       }
+      syncLiveMasks()
     }
   } catch (e) {
     // ignore
@@ -1215,6 +1428,31 @@ function firePointer(el, type, pt) {
   el.dispatchEvent(ev)
 }
 
+function prepareLinkClick(element) {
+  const link = element && typeof element.closest === 'function'
+    ? element.closest('a[href]')
+    : null
+  if (!link) return null
+
+  const originalTarget = link.getAttribute('target')
+  const normalizedTarget = String(originalTarget || '').trim().toLowerCase()
+  const forcedSameTab = normalizedTarget !== ''
+    && normalizedTarget !== '_self'
+    && normalizedTarget !== '_top'
+    && normalizedTarget !== '_parent'
+  if (forcedSameTab) link.setAttribute('target', '_self')
+
+  return {
+    link,
+    forcedSameTab,
+    restore: () => {
+      if (!forcedSameTab || !link.isConnected) return
+      if (originalTarget === null) link.removeAttribute('target')
+      else link.setAttribute('target', originalTarget)
+    },
+  }
+}
+
 async function doClick(el) {
   await scrollIntoView(el)
   // For a visually-hidden control this is its visible proxy's box, which is
@@ -1248,6 +1486,11 @@ async function doClick(el) {
       }
     }
   } catch (e) { /* elementFromPoint can throw on detached nodes */ }
+
+  // Search/product cards often use target="_blank". Keep navigation in the
+  // task's current tab, and remember that a link activation is already a real
+  // action even when the source DOM stays unchanged.
+  const linkClick = prepareLinkClick(target) || prepareLinkClick(el)
 
   try { (target.focus ? target : el).focus({ preventScroll: true }) } catch (e) { /* ignore */ }
 
@@ -1298,7 +1541,7 @@ async function doClick(el) {
 
   // Only when NOTHING stirred is a native activation worth trying.
   let usedNativeFallback = false
-  if (!reacted) {
+  if (!reacted && !linkClick) {
     const clickable = (target.closest && target.closest('a[href],button,[role="button"],[role="listitem"],[role="row"],[onclick]')) || el
     try {
       clickable.click()
@@ -1306,6 +1549,8 @@ async function doClick(el) {
       await sleep(150)
     } catch (e) { /* ignore */ }
   }
+
+  if (linkClick) linkClick.restore()
 
   return {
     clicked: true,
@@ -1315,6 +1560,8 @@ async function doClick(el) {
       ? 'the element itself'
       : (target.tagName || '?').toLowerCase() + ' inside it',
     native_fallback: usedNativeFallback,
+    link_activated: Boolean(linkClick),
+    link_target_forced_same_tab: Boolean(linkClick && linkClick.forcedSameTab),
     // Whether the page visibly reacted. The verifier can use this to tell a
     // click that did nothing from one whose effect it simply cannot name.
     page_reacted: reacted,
@@ -2094,7 +2341,7 @@ async function execute(action) {
 // ---------------------------------------------------------------------------
 // MESSAGE BRIDGE (service worker <-> page)
 // ---------------------------------------------------------------------------
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+function onAgentRuntimeMessage(message, _sender, sendResponse) {
   if (!message || typeof message.type !== 'string') return false
 
   if (message.type === 'AGENT_PING') {
@@ -2115,6 +2362,23 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true
   }
 
+  if (message.type === 'AGENT_LOCAL_REDACTION_MAP') {
+    const mappings = []
+    for (const [type, index] of Object.entries(redactionIndex)) {
+      for (const [key, number] of index.entries()) {
+        mappings.push({
+          type,
+          value: redactionOriginalValues[type] && redactionOriginalValues[type].get(key)
+            ? redactionOriginalValues[type].get(key)
+            : key,
+          placeholder: '[REDACTED:' + type + '_' + String(number).padStart(2, '0') + ']',
+        })
+      }
+    }
+    sendResponse({ ok: true, mappings: mappings.slice(0, 200) })
+    return true
+  }
+
   if (message.type === 'AGENT_OBSERVE') {
     showScanOverlay()
     Promise.resolve()
@@ -2122,7 +2386,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const started = Date.now()
         privacyMode = message.privacy_mode || 'balanced'
         keepTerms = (message.keep_terms || []).map((t) => String(t).toLowerCase())
+        await prepareLocalNameEntities()
         const observation = walk()
+        observation.name_ner = {
+          status: localNerStatus,
+          entities: localPersonEntities.length,
+          ms: localNerMs,
+        }
         const remaining = 700 - (Date.now() - started)
         if (remaining > 0) await sleep(remaining)
         return { ok: true, observation }
@@ -2152,6 +2422,18 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   return false
-})
+}
 
-console.log('[agent] perception online -', location.href)
+chrome.runtime.onMessage.addListener(onAgentRuntimeMessage)
+globalThis[AGENT_CONTENT_INSTALL_KEY] = {
+  build: AGENT_BUILD,
+  dispose: () => {
+    document.removeEventListener('scroll', syncLiveMasks, true)
+    window.removeEventListener('scroll', syncLiveMasks)
+    window.removeEventListener('resize', syncLiveMasks)
+    chrome.runtime.onMessage.removeListener(onAgentRuntimeMessage)
+    document.querySelectorAll('.agent-live-mask').forEach((mask) => mask.remove())
+  },
+}
+
+})()

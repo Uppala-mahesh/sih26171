@@ -189,6 +189,13 @@ def verify(action: ActionProposal, before: Observation, after: Observation,
             if all(checks):
                 return Verdict(verdict="success", signals=signals,
                                reason="every predicted change is present in the new observation")
+            if action.action == "click" and result.get("link_activated"):
+                return Verdict(
+                    verdict="success",
+                    signals=signals + ["a live link was activated once"],
+                    reason="the link was activated once; inspect the resulting page or tab "
+                           "instead of clicking it again",
+                )
             if after.page_state.loading:
                 # The page has not finished arriving; there is nothing to judge yet.
                 signals.append("page still loading")
@@ -213,6 +220,8 @@ def verify(action: ActionProposal, before: Observation, after: Observation,
         # failure is what sent the agent back to press the same button again --
         # which on a toggle simply closes what it had just opened.
         signals.append("the page reacted to the click (DOM or focus changed)")
+    if action.action == "click" and result.get("link_activated"):
+        signals.append("a live link was activated once")
     if before.url != after.url:
         signals.append("url changed: %s -> %s" % (before.url[:60], after.url[:60]))
     if before.scroll.get("y") != after.scroll.get("y"):
@@ -306,7 +315,25 @@ def verify(action: ActionProposal, before: Observation, after: Observation,
                    "cell first, and do NOT fall back to typing rows into one field",
         )
 
-    if action.action in ("wait", "screenshot", "scroll", "hover", "focus"):
+    if action.action == "scroll":
+        # A no-op scroll must not be verified just because scrolling is normally
+        # an observational action. Otherwise the model can repeat the same
+        # ineffective scroll forever while claiming it exposed the target.
+        scroll_result = exec_result.get("result") or exec_result
+        from_y = scroll_result.get("from_y")
+        to_y = scroll_result.get("to_y")
+        moved = (from_y != to_y) if from_y is not None and to_y is not None else (
+            before.scroll.get("y") != after.scroll.get("y")
+        )
+        if moved:
+            return Verdict(verdict="success", signals=(signals + notes)
+                           or ["scroll position changed"],
+                           reason="the page scrolled to a new position")
+        return Verdict(verdict="failed", signals=(signals + notes)
+                       + ["scroll position did not change"],
+                       reason="scrolling did not move the page; choose a visible target or a different scrollable area")
+
+    if action.action in ("wait", "screenshot", "hover", "focus"):
         return Verdict(verdict="success", signals=(signals + notes) or ["no state change required"],
                        reason="%s does not require a page change" % action.action)
 

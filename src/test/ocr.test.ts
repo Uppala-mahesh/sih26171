@@ -93,8 +93,10 @@ describe('background script drives the offscreen document correctly', () => {
     expect(redactIdx).toBeLessThan(idx)
   })
 
-  it('degrades gracefully when OCR fails, instead of failing the whole observation', () => {
+  it('withholds the screenshot when OCR verification fails', () => {
     expect(bg).toContain('obs.ocr_regions = ocr.ok ? verify.regions : []')
+    expect(bg).toContain('if (!ocr.ok) {')
+    expect(bg).toContain('obs.screenshot_error = \'redaction verify unavailable: on-device OCR failed; screenshot withheld\'')
   })
 })
 
@@ -142,7 +144,7 @@ describe('VERIFY: re-OCR the redacted screenshot and fail closed on any leak', (
     expect(res.kinds).toContain('CARD')
   })
 
-  it('runs verify on every OCR pass and withholds the screenshot on a leak', () => {
+  it('withholds the screenshot when verification finds a leak', () => {
     expect(bg).toContain('const verify = ocr.ok ? verifyRedaction(ocr.regions)')
     expect(bg).toContain('if (verify.leaked) {')
     expect(bg).toContain('obs.screenshot = null')

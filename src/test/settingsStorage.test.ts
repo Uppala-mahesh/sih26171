@@ -31,4 +31,11 @@ describe('Drishti Settings Storage', () => {
     expect(reloaded.serverUrl).toBe(customUrl)
     expect(reloaded.reasoningEngine).toBe('server')
   })
+
+  it('persists the selected privacy mode', async () => {
+    await saveSettings({ privacyMode: 'strict' })
+
+    const reloaded = await loadSettings()
+    expect(reloaded.privacyMode).toBe('strict')
+  })
 })

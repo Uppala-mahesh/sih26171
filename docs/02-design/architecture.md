@@ -9,7 +9,9 @@ RAW PAGE ──▶ LOCAL DETECTION ──▶ LOCAL REDACTION ──▶ SANITIZED
 ```
 
 Redaction happening *after* transmission would defeat the entire purpose of
-PS 26171. So the trust boundary is drawn at the **page**, not at the server.
+PS 26171. NER therefore runs locally in the extension before network egress.
+Raw text may cross extension contexts for inference, but the server and
+provider receive only sanitized text and masked screenshots.
 
 Two consequences follow, and both are enforced mechanically rather than by
 convention:
@@ -59,8 +61,8 @@ native JavaScript dialogs.
 | Module | Owns | Must never |
 |---|---|---|
 | `public/agent-content.js` | DOM walk, in-page redaction, page execution | Talk to a server (G7) |
-| `public/agent-background.js` | WebSocket, keepalive, tabs, capture, masking | Draw on a canvas (G6) |
-| `public/offscreen.js` | OCR + CLIP inference | Reference any http(s) URL (G8) |
+| `public/agent-background.js` | Local NER relay, WebSocket, keepalive, tabs, capture, masking | Send raw page text to the server; draw on a canvas (G6) |
+| `public/offscreen.js` | Local NER + OCR + CLIP inference | Load a remote model or reference any http(s) URL (G8) |
 | `server/loop.py` | The FSM, the task registry, guards | Name a domain (G2) |
 | `server/policy.py` | Deterministic allow/confirm/deny | Involve a model |
 | `server/verifier.py` | Freshness + postcondition checks | Accept a stale observation (G5) |
@@ -138,13 +140,29 @@ stored, never settable:
 grades real `Observation` objects rather than grepping for strings — a grep
 version passed while the verdict was hardcoded to `SANITIZED`.
 
-## 10. Test and gate strategy
+## 10. Local NER data path
+
+The person-name classifier uses a packaged ONNX model in the offscreen
+extension document. For an observation, the content script sends a bounded text
+sample and non-protected field values to the service worker over
+`chrome.runtime`, which relays them to the offscreen document. NER output
+returns to the content script and is applied there before the observation is
+sent to the service worker for normal sanitized egress. Only NER status, count,
+and duration are included in audit-safe metadata; entity strings remain in
+observation memory and are discarded after that pass.
+
+The local model increases name recall but does not guarantee perfect detection.
+Pattern fallback, UI-vocabulary exclusions, and screenshot re-OCR remain in
+place. Details and test scenarios are in
+[the privacy and local NER plan](../07-modernization/privacy-and-ner-plan.md).
+
+## 11. Test and gate strategy
 
 | Layer | Count | Command |
 |---|---|---|
-| Gates (anti-pretence, grep + behavioural) | 13 | `npm run gates` |
-| JavaScript (vitest) | 145 | `npm test` |
-| Python (pytest) | 220 | `npm run test:py` |
+| Gates (anti-pretence, grep + behavioural) | 14/14 passed | `npm run gates` |
+| JavaScript (vitest) | 164 passed | `npm test` |
+| Python (pytest) | 249 passed | `npm run test:py` |
 | End-to-end smoke | — | `npm run smoke` |
 
 Gates exist because the project's real failure mode is claiming something works

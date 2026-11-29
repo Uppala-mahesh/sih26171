@@ -27,6 +27,7 @@ from typing import Any, Dict, List
 
 import httpx
 import websockets
+from websockets.exceptions import WebSocketException
 
 HERE = Path(__file__).parent
 BASE_HTTP = "http://127.0.0.1:8787"
@@ -114,7 +115,9 @@ async def wait_until_idle(timeout_s: float = 90.0) -> None:
     async with httpx.AsyncClient(timeout=10.0, headers=_auth_headers()) as c:
         while asyncio.get_running_loop().time() < deadline:
             try:
-                health = (await c.get(BASE_HTTP + "/health")).json()
+                health_response = await c.get(BASE_HTTP + "/health")
+                health_response.raise_for_status()
+                health = health_response.json()
                 active = health.get("active_task")
                 if not active:
                     return
@@ -129,7 +132,7 @@ async def wait_until_idle(timeout_s: float = 90.0) -> None:
                     await ws.send(json.dumps({
                         "v": 1, "type": "TASK_CANCEL", "payload": {"task_id": active},
                     }))
-            except (httpx.HTTPError, OSError, ValueError, asyncio.TimeoutError):
+            except (httpx.HTTPError, WebSocketException, OSError, ValueError, asyncio.TimeoutError):
                 return
             await asyncio.sleep(1.5)
 
@@ -199,7 +202,7 @@ async def run_task(spec: Dict[str, Any]) -> Dict[str, Any]:
                 m.recoveries_handled += 1
             elif t == "MODEL_CALL_COMPLETED":
                 m.model_calls += 1
-                if p.get("latency_ms"):
+                if p.get("latency_ms") is not None:
                     m.model_latency_ms.append(p["latency_ms"])
             elif t == "LOGIN_REQUIRED":
                 m.login_waits += 1
@@ -465,7 +468,9 @@ async def main() -> int:
 
     async with httpx.AsyncClient(timeout=10.0, headers=_auth_headers()) as c:
         try:
-            health = (await c.get(BASE_HTTP + "/health")).json()
+            health_response = await c.get(BASE_HTTP + "/health")
+            health_response.raise_for_status()
+            health = health_response.json()
         except httpx.HTTPError as exc:
             print("Server is not reachable on %s (%s)." % (BASE_HTTP, exc))
             print("Start it with:  npm run server")
@@ -477,7 +482,7 @@ async def main() -> int:
 
     print("=" * 78)
     print("SMOKE EVALUATION  |  %d task(s)  |  models: %s"
-          % (len(tasks), " > ".join(health["model_chain"])))
+          % (len(tasks), " > ".join(health.get("model_chain") or [])))
     if spec_file.get("description"):
         print("suite: %s" % spec_file["description"])
     print("=" * 78)

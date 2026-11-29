@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import secrets
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -79,7 +80,13 @@ async def bind_authenticated_runtime(request: Request, call_next):
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        f"http://127.0.0.1:{config.PORT}",
+        f"http://localhost:{config.PORT}",
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+    ],
+    allow_origin_regex=r"^chrome-extension://[a-p]{32}$",
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -148,12 +155,15 @@ async def health():
     # cockpit and smoke runner can see a healthy server while missing the live
     # browser session and active task.
     live = runtimes.live_agent_runtime()
+    active_provider, active_model = llm.last_successful_model()
     return {
         "ok": True,
         "browser_connected": bool(live and live.bridge.connected),
         "agent_session_id": (live.bridge.session_id if live else None),
         "active_task": live.registry.active_task_id if live else None,
         "model_chain": llm.chain_names(),
+        "reasoning_provider": active_provider,
+        "reasoning_model": active_model,
         "sessions": runtimes.session_count,
         "guards": {
             "max_steps": config.MAX_STEPS,
@@ -377,14 +387,17 @@ class CredentialEntry(BaseModel):
 @app.get("/credentials")
 async def list_credentials():
     """Slot names and their site bindings. Never any values."""
-    from .vault import VAULT_PATH, vault
-    vault.load()
+    from .vault import VAULT_PATH, VaultError, vault
+    try:
+        vault.load()
+    except VaultError as exc:
+        raise HTTPException(status_code=500, detail="credential vault could not be loaded") from exc
     return {"file": str(VAULT_PATH), "slots": vault.describe()}
 
 
 @app.post("/credentials")
 async def save_credential(entry: CredentialEntry):
-    from .vault import VAULT_PATH, vault
+    from .vault import VAULT_PATH, VaultError, vault
     name = entry.name.strip()
     match = entry.match_url.strip().lower()
     if not name or not match:
@@ -395,34 +408,58 @@ async def save_credential(entry: CredentialEntry):
     data: Dict[str, Any] = {}
     if VAULT_PATH.exists():
         try:
+            if os.name != "nt":
+                os.chmod(VAULT_PATH, 0o600)
             data = json.loads(VAULT_PATH.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            data = {}
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="credential vault is unreadable; existing credentials were preserved",
+            ) from exc
+        if not isinstance(data, dict):
+            raise HTTPException(
+                status_code=500,
+                detail="credential vault must contain a JSON object; existing data was preserved",
+            )
     data[name] = {
         "match_url": match,
         "label": entry.label or name,
         "fields": {k: v for k, v in entry.fields.items() if v},
     }
-    VAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    VAULT_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    vault.load()
+    try:
+        VAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        VAULT_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        if os.name != "nt":
+            os.chmod(VAULT_PATH, 0o600)
+        vault.load()
+    except (OSError, VaultError) as exc:
+        raise HTTPException(status_code=500, detail="credential vault could not be saved securely") from exc
     return {"ok": True, "slots": vault.describe()}
 
 
 @app.delete("/credentials/{name}")
 async def delete_credential(name: str):
-    from .vault import VAULT_PATH, vault
+    from .vault import VAULT_PATH, VaultError, vault
     if not VAULT_PATH.exists():
         raise HTTPException(status_code=404, detail="no vault file")
     try:
+        if os.name != "nt":
+            os.chmod(VAULT_PATH, 0o600)
         data = json.loads(VAULT_PATH.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=500, detail="vault file is corrupt") from exc
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=500, detail="vault file must contain a JSON object")
     if name not in data:
         raise HTTPException(status_code=404, detail="no entry named %s" % name)
     del data[name]
-    VAULT_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    vault.load()
+    try:
+        VAULT_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        if os.name != "nt":
+            os.chmod(VAULT_PATH, 0o600)
+        vault.load()
+    except (OSError, VaultError) as exc:
+        raise HTTPException(status_code=500, detail="credential vault could not be saved securely") from exc
     return {"ok": True, "slots": vault.describe()}
 
 
@@ -435,6 +472,8 @@ class BridgeCall(BaseModel):
 async def debug_bridge(body: BridgeCall):
     """Run one bridge operation directly. A local diagnostic tool: it is how you
     check the browser side without spending a model call on it."""
+    if not getattr(config, "DEBUG_ENDPOINTS", False):
+        raise HTTPException(status_code=404, detail="not found")
     from .browser_bridge import BridgeError
     try:
         return {"ok": True, "result": await bridge.request(body.op, body.args)}
@@ -489,8 +528,9 @@ async def ws_agent(socket: WebSocket):
                     continue
         except WebSocketDisconnect:
             pass
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            import sys
+            print(f"[ws_agent] unexpected error: {exc}", file=sys.stderr)
         finally:
             await bridge.detach(socket)
 
@@ -525,9 +565,15 @@ async def ws_cockpit(socket: WebSocket):
         })
 
         async def pump() -> None:
-            while True:
-                event = await queue.get()
-                await socket.send_json(event)
+            try:
+                while True:
+                    event = await queue.get()
+                    await socket.send_json(event)
+            except (WebSocketDisconnect, RuntimeError):
+                pass
+            except Exception as exc:  # noqa: BLE001 - a failed pump must be diagnosable
+                import sys
+                print(f"[ws_cockpit] event pump failed: {exc}", file=sys.stderr)
 
         pump_task = asyncio.create_task(pump())
         try:
@@ -540,10 +586,12 @@ async def ws_cockpit(socket: WebSocket):
                 await _handle_cockpit_message(msg, socket)
         except WebSocketDisconnect:
             pass
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            import sys
+            print(f"[ws_cockpit] unexpected error: {exc}", file=sys.stderr)
         finally:
             pump_task.cancel()
+            await asyncio.gather(pump_task, return_exceptions=True)
             bus.unsubscribe(queue)
 
 

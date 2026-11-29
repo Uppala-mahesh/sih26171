@@ -47,11 +47,16 @@ class Vault:
     def __init__(self, path: Path = VAULT_PATH) -> None:
         self.path = path
         self._data: Dict[str, Dict[str, Any]] = {}
-        self.load()
+        self._load_error: Optional[str] = None
+        try:
+            self.load()
+        except VaultError as exc:
+            self._load_error = str(exc)
 
     # -- loading ------------------------------------------------------------
     def load(self) -> None:
         self._data = {}
+        self._load_error = None
         if not self.path.exists():
             return
         try:
@@ -102,6 +107,8 @@ class Vault:
     # -- resolution ---------------------------------------------------------
     def resolve(self, slot: str, url: str) -> str:
         """Return the value for a slot, or raise with a plain reason."""
+        if self._load_error:
+            raise VaultError(self._load_error)
         if "." not in slot:
             raise VaultError(
                 "credential slot must look like '<entry>.<field>'; got %r" % slot
@@ -126,7 +133,12 @@ class Vault:
                 "will never be filled" % entry_name
             )
         host = (urlparse(url).hostname or "").lower()
-        if match not in host and match not in url.lower():
+        try:
+            match_host = (urlparse(match).hostname if "://" in match else match)
+            match_host = (match_host or "").split("/")[0].split(":")[0].lower().lstrip(".")
+        except ValueError:
+            match_host = ""
+        if not host or not match_host or (host != match_host and not host.endswith("." + match_host)):
             raise VaultError(
                 "refusing to fill %s here: it is registered for %r but the page is "
                 "%s" % (slot, match, host or url[:60])
